@@ -262,6 +262,83 @@
     });
   }
 
+  // 内置课程只补缺失题目，不覆盖用户编辑、改名、进度或流水。
+  // 课程身份与数据库主键分离：固定 ID 被用户数据占用时自动换 ID，
+  // 后续启动仍按 builtinVersion 找回同一课程，避免重复导入。
+  async function ensureBuiltinCourse(payload) {
+    if (!payload || typeof payload.version !== 'string' || !payload.version ||
+        !payload.bank || typeof payload.bank.id !== 'string' || !payload.bank.id ||
+        !Array.isArray(payload.questions) || !payload.questions.length) {
+      throw new Error('内置课程数据格式不正确');
+    }
+    const version = payload.version;
+    const baseId = payload.bank.id;
+    const incoming = payload.questions.map(q => {
+      if (!q || typeof q !== 'object' || !q.id) throw new Error('内置课程题目缺少 ID');
+      const copy = Object.assign({}, q);
+      copy.builtinQuestionId = String(q.builtinQuestionId || q.sourceId || q.id);
+      return copy;
+    });
+    const incomingKeys = new Set(incoming.map(q => q.builtinQuestionId));
+    if (incomingKeys.size !== incoming.length) throw new Error('内置课程题目身份重复');
+
+    const db = await open();
+    const t = db.transaction(['banks', 'questions'], 'readwrite');
+    const done = txDone(t);
+    done.catch(() => {});
+    try {
+      const bs = t.objectStore('banks'), qs = t.objectStore('questions');
+      const banks = await reqP(bs.getAll());
+      let bank = banks.find(b => b && b.builtinVersion === version);
+      let created = false;
+      if (!bank) {
+        const base = banks.find(b => b && b.id === baseId);
+        if (base && (base.builtin || base.builtinVersion === version)) {
+          bank = base;
+        } else {
+          bank = Object.assign({}, payload.bank, {
+            id: base ? baseId + '-local-' + uid() : baseId,
+            createdAt: Date.now(), updatedAt: Date.now(), count: 0
+          });
+          created = true;
+        }
+      }
+
+      const existing = await reqP(qs.index('bankId').getAll(IDBKeyRange.only(bank.id)));
+      const existingKeys = new Set(existing.map(q =>
+        q.builtinQuestionId || (/^Q\d+$/.test(String(q.sourceId || '')) ? q.sourceId : q.id)
+      ));
+      const usedIds = new Set(await reqP(qs.getAllKeys()));
+      let added = 0;
+      for (const q of incoming) {
+        if (existingKeys.has(q.builtinQuestionId)) continue;
+        let id = q.id;
+        if (usedIds.has(id)) id = uid();
+        while (usedIds.has(id)) id = uid();
+        qs.add(Object.assign({}, q, { id: id, bankId: bank.id }));
+        usedIds.add(id);
+        existingKeys.add(q.builtinQuestionId);
+        added++;
+      }
+
+      bank.builtin = true;
+      bank.builtinVersion = version;
+      bank.count = existing.length + added;
+      bank.updatedAt = Date.now();
+      if ((!Array.isArray(bank.outline) || !bank.outline.length) && payload.bank.outline) {
+        bank.outline = sanitizeOutline(payload.bank.outline);
+      }
+      if (created) bs.add(bank); else bs.put(bank);
+      await done;
+      return { added: added, existing: incoming.length - added, created: created,
+        bankId: bank.id, total: bank.count };
+    } catch (e) {
+      try { t.abort(); } catch (_) {}
+      await done.catch(() => {});
+      throw e;
+    }
+  }
+
   // ---- questions ----
   // 分批大小：单事务写太多记录在手机上容易超时/被系统回收
   const CHUNK = 200;
@@ -1570,7 +1647,7 @@
 
   return {
     open, saveBank, saveBankGrouped, pickImportTarget, mergeOutlineInto, IMPORT_GROUP_WINDOW, listBanks, getBank, deleteBank, renameBank, sanitizeOutline,
-    addQuestions, importRecoveredBank, listQuestions, updateQuestion,
+    ensureBuiltinCourse, addQuestions, importRecoveredBank, listQuestions, updateQuestion,
     getOutline, deriveOutlineFromQuestions, expandChapterPaths,
     countByChapterPath, applyCounts, chapterKey,
     getProgress, saveProgress, listProgress, bulkUpdateProgress,

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no" />
   <!-- 与 .appbar 底色一致，装成 PWA 后顶部不留色差；切深色时由 app.js 同步 -->
   <meta name="theme-color" content="#fdfbf6" />
-  <title>LEXA · 国际法题库</title>
+  <title>LEXA · 学习题库</title>
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="icon.svg" />
@@ -18,7 +18,7 @@
   <!-- 顶部栏 -->
   <div class="appbar">
     <button class="back hidden" id="backBtn">‹ 返回</button>
-    <h1><span class="brand-mark">LEXA</span><span class="brand-title" id="title">国际法题库</span></h1>
+    <h1><span class="brand-mark">LEXA</span><span class="brand-title" id="title">学习题库</span></h1>
     <span class="spacer"></span>
     <button class="iconbtn" id="sfxBtn" title="音效开关">🔊</button>
     <button class="iconbtn" id="themeBtn" title="切换深色">🌓</button>
@@ -88,6 +88,7 @@
   <!-- 题库详情：三模式 + 目录 -->
   <div class="view hidden" id="view-bank">
     <div id="bankSwitch" class="bank-switch"></div>
+    <button class="ai-lesson-entry hidden" id="aiLessonEntry" type="button">📚 先看概念精讲，再按模块刷题 <span>8 个模块 · 24 道基础题 ›</span></button>
     <div id="bankStats" class="bank-summary"></div>
     <!-- F2：本题库近 14 天每日做题量，由 renderBankChart 填充 -->
     <div id="bankChart" class="bank-chart hidden"></div>
@@ -183,6 +184,9 @@
 
     <div style="margin-top:18px" id="bankTools"></div>
   </div>
+
+  <!-- AI 财务概念精讲：不含面试、简历和求职内容 -->
+  <div class="view hidden" id="view-ai-lessons"></div>
 
   <!-- 学习容器（背题/刷题/考试 共用） -->
   <div class="view hidden" id="view-study"></div>
@@ -388,6 +392,9 @@
   <div class="toast" id="toast"></div>
 
   <script src="db.js"></script>
+  <script src="ai-finance.js"></script>
+  <script src="markdown-lite.js"></script>
+  <script src="ai-finance-ui.js"></script>
   <script src="parser.js"></script>
   <script src="slicer.js"></script>
   <script src="scheduler.js"></script>

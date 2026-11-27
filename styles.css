@@ -1303,3 +1303,44 @@ body {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .rel-go { flex: 0 0 auto; font-size: 16px; color: var(--muted); }
+
+/* AI 财务课程：沿用 LEXA 暖纸与宝蓝，不引入第二套主题。 */
+.ai-lesson-entry { display:flex; align-items:center; justify-content:space-between; gap:12px; width:100%; padding:14px 16px; margin:0 0 12px; text-align:left; color:var(--primary); background:var(--primary-soft); border:1px solid var(--line-primary); border-radius:var(--radius); font:inherit; font-weight:700; cursor:pointer; }
+.ai-lesson-entry span { display:block; color:var(--muted); font-size:12px; font-weight:400; white-space:nowrap; }
+.ai-course-intro { padding:24px 20px; border-radius:var(--radius); background:var(--surface); border:1px solid var(--line); box-shadow:var(--shadow-sm); }
+.ai-eyebrow { color:var(--primary); font-size:12px; font-weight:800; letter-spacing:.08em; }
+.ai-course-intro h2 { margin:8px 0; font-size:28px; line-height:1.25; }
+.ai-course-intro p { margin:0 0 20px; color:var(--muted); font-size:14px; line-height:1.8; }
+.ai-reading-progress { display:flex; justify-content:space-between; margin:22px 2px 10px; font-size:13px; color:var(--muted); }
+.ai-reading-progress b { color:var(--primary); }
+.ai-lesson-list { display:flex; flex-direction:column; gap:10px; }
+.ai-lesson-card { display:flex; align-items:center; gap:14px; width:100%; padding:16px; border:1px solid var(--line); border-radius:var(--radius); background:var(--surface); color:var(--text); text-align:left; font:inherit; cursor:pointer; }
+.ai-lesson-number { flex:none; font-size:24px; color:var(--primary); font-weight:300; font-variant-numeric:tabular-nums; }
+.ai-lesson-copy { flex:1; min-width:0; }
+.ai-lesson-copy b { display:block; font-size:15px; line-height:1.5; }
+.ai-lesson-copy small { display:block; color:var(--muted); margin-top:4px; font-size:12px; }
+.ai-arrow { color:var(--primary); font-size:22px; }
+.ai-course-note { color:var(--muted); font-size:12px; padding:20px 8px; line-height:1.7; }
+.ai-reading-toolbar { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:14px; color:var(--muted); font-size:13px; }
+.ai-reading-toolbar .btn { width:auto; margin:0; padding:8px 12px; }
+.ai-article { background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); padding:20px 18px; line-height:1.85; font-size:15px; overflow:hidden; }
+.ai-article h2 { margin:0 0 16px; font-size:23px; line-height:1.4; color:var(--primary); }
+.ai-article h3 { font-size:17px; margin:24px 0 10px; }
+.ai-article h4, .ai-article h5 { font-size:16px; margin:20px 0 8px; }
+.ai-article p { margin:10px 0; }
+.ai-article li { margin:6px 0; }
+.ai-article code { font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:.9em; padding:2px 5px; border-radius:4px; background:var(--primary-soft); overflow-wrap:anywhere; }
+.ai-article a { color:var(--primary); text-decoration:underline; text-underline-offset:2px; overflow-wrap:anywhere; }
+.ai-article blockquote { margin:12px 0; padding:8px 12px; border-left:3px solid var(--primary); color:var(--muted); background:var(--primary-soft); }
+.md-table-wrap { width:100%; overflow-x:auto; margin:14px 0; border:1px solid var(--line); border-radius:10px; -webkit-overflow-scrolling:touch; }
+.md-table-wrap table { width:100%; min-width:580px; border-collapse:collapse; font-size:13px; line-height:1.65; }
+.md-table-wrap th { padding:10px; text-align:left; color:var(--primary); background:var(--primary-soft); font-weight:700; }
+.md-table-wrap td { padding:10px; border-top:1px solid var(--line); vertical-align:top; min-width:110px; }
+.ai-related { margin-top:16px; padding:18px; background:var(--primary-soft); border-radius:var(--radius); }
+.ai-related h3 { margin:0; font-size:18px; color:var(--primary); }
+.ai-related p { color:var(--muted); font-size:13px; margin:5px 0 14px; }
+@media (max-width:430px) {
+  .ai-lesson-entry { flex-direction:column; align-items:flex-start; gap:4px; }
+  .ai-lesson-entry span { white-space:normal; }
+  .ai-article { padding:17px 14px; }
+}

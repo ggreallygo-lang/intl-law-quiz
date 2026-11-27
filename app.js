@@ -99,7 +99,7 @@
     if (curView === 'study' && name !== 'study') cleanupStudy();
     if (name !== 'study') $('#view-study').classList.remove('practice-view', 'has-save-error');
     curView = name;
-    ['home', 'bank', 'study', 'wrong'].forEach(v => $('#view-' + v).classList.toggle('hidden', v !== name));
+    ['home', 'bank', 'study', 'wrong', 'ai-lessons'].forEach(v => $('#view-' + v).classList.toggle('hidden', v !== name));
   }
   function cleanupStudy() {
     if (aiRequest) { aiRequest.abort(); aiRequest = null; }
@@ -445,7 +445,7 @@
   // ---------- v31：跨库刷题（多题库混合 + 题型筛选） ----------
   const MIX_TYPE_SETS = { choice: ['single', 'multiple'], judge: ['judge'], essay: ['essay', 'term', 'fill'] };
   function openHomeView() {                   // 跨库刷题结束回首页（没有具体题库可回）
-    $('#title').textContent = '国际法题库';
+    $('#title').textContent = '学习题库';
     showView('home');
     safe(renderHome(), '刷新列表失败');
   }
@@ -572,6 +572,7 @@
     if (exam) { saveExamDraft(); stopTimer(exam); exam = null; }
     S.mixed = false;                          // v31：进具体题库即退出跨库混合态
     const bank = await DB.getBank(id);
+    if (!bank) { toast('题库不存在，已返回首页'); showView('home'); await renderHome(); return; }
     S.bank = bank;
     S.questions = await DB.listQuestions(id);
     S.pool = S.questions.slice();
@@ -579,6 +580,8 @@
     S.selectedChapter = null;
     S.pendingMode = null;
     $('#title').textContent = bank.name;
+    const lessonEntry = $('#aiLessonEntry');
+    if (lessonEntry) lessonEntry.classList.toggle('hidden', !window.AIFinanceUI || !AIFinanceUI.isCourse(bank));
     // v27：题库页给出「‹ 首页」——此前返回按钮在题库页被隐藏，回首页只能重开 App；
     // 配合首页的考试倒计时卡，这里必须能一键回去
     setBack('home');
@@ -3594,7 +3597,7 @@
   function refreshAfterRestore() {
     S.bank = null; S.questions = []; S.pool = []; S.outline = []; S.mixed = false;
     setBack('home');
-    $('#title').textContent = '国际法题库';
+    $('#title').textContent = '学习题库';
     showView('home');
     safe(renderHome(), '刷新列表失败');
   }
@@ -3603,10 +3606,11 @@
   function bind() {
     $('#recoverBanks').onclick = () => safe(restoreFromRepo(), '恢复失败');
     $('#backBtn').onclick = () => {
-      if (S.back === 'wrong') safe(openWrongBook(S.studySource), '打开错题本失败');
+      if (S.back === 'lessons' && window.AIFinanceUI) AIFinanceUI.back();
+      else if (S.back === 'wrong') safe(openWrongBook(S.studySource), '打开错题本失败');
       else if (S.back === 'bank') openBank(S.bank.id);
       else {                                   // v27 修复：题库页「‹ 首页」真的切回首页（原来只重渲列表没切视图）
-        $('#title').textContent = '国际法题库';
+        $('#title').textContent = '学习题库';
         showView('home');
         safe(renderHome(), '刷新列表失败');
       }
@@ -3984,6 +3988,19 @@
         if (result.missingStores && result.missingStores.length) reportErr('旧备份内容有限', new Error('仅恢复旧备份保存的数据，不含学习流水、目标和设置；请定期导出完整备份'));
       }
     })(), '自动备份失败，请使用导出备份保留数据');
+    await safe((async () => {
+      if (window.AIFinanceUI) {
+        await AIFinanceUI.install();
+        AIFinanceUI.bind({
+          backToBank: id => openBank(id),
+          practice: (list, opts) => {
+            if (!S.bank || !AIFinanceUI.isCourse(S.bank)) return;
+            startMode('practice', list, opts || {});
+          },
+          showLessons: label => { setBack('lessons', label); showView('ai-lessons'); }
+        });
+      }
+    })(), '加载 AI 财务课程失败');
     await safe(renderHome(), '加载题库失败');
     // v56：上次没交卷的模拟考——放在最后问，别挡住首页加载
     await safe(offerExamResume(), '检查考试草稿失败');
