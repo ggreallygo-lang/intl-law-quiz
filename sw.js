@@ -1,5 +1,5 @@
-/* 离线引擎 v62：计算机与 AI 学习空间（Course 1 M1-M6 84 题 + Course 2 M1-M6 84 题完结版）；navigate 网络优先防滞留 */
-const CACHE = 'card-quiz-v62-cs-ai';
+/* 离线引擎 v63：计算机与 AI 学习空间（Course 1 M1-M6 84 题 + Course 2 M1-M6 84 题完结版 + 实战主线驾驶舱）；navigate 网络优先防滞留 */
+const CACHE = 'card-quiz-v63-cs-ai';
 const PREFIX = 'card-quiz-';
 const CORE = [
   './',
@@ -12,6 +12,7 @@ const CORE = [
   './course-ai.js',
   './course-finance.js',
   './courses-registry.js',
+  './learning-roadmap.js',
   './markdown-lite.js',
   './course-ui.js',
   './parser.js',

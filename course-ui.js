@@ -63,6 +63,107 @@
     try {
       localStorage.setItem(readStorageKey(courseId), JSON.stringify(Array.from(set)));
     } catch (_) {}
+    // v63：把全部课程的已读集合镜像写入 IndexedDB meta，跨设备备份不丢进度
+    try {
+      if (root.DB && typeof root.DB.setMeta === 'function') {
+        root.DB.setMeta('course-read-sets', collectAllReadSets()).catch(() => {});
+      }
+    } catch (_) {}
+  }
+
+  // ---------- v63：15 分钟实战打卡 + 已读进度的 localStorage / DB.meta 双写 ----------
+  const LAB_STORAGE_KEY = 'lexa_lab_checks_v1';
+  const READ_SETS_META_KEY = 'course-read-sets';
+
+  // 汇总全部内置课程的已读集合（供 DB.meta 镜像与跨设备同步）
+  let collectingReadSets = false;
+  function collectAllReadSets() {
+    const out = {};
+    if (collectingReadSets) return out;   // 防重入：loadReadSet 的旧版迁移会回调 saveReadSet
+    collectingReadSets = true;
+    try {
+      const courses = root.CoursesRegistry ? root.CoursesRegistry.all() : [];
+      courses.forEach(c => {
+        const cid = c && c.bank && (c.bank.courseId || c.bank.id);
+        if (!cid) return;
+        const set = loadReadSet(cid);
+        if (set.size) out[cid] = Array.from(set);
+      });
+    } catch (_) {}
+    collectingReadSets = false;
+    return out;
+  }
+
+  function loadLabChecks() {
+    try {
+      const raw = localStorage.getItem(LAB_STORAGE_KEY);
+      if (!raw) return {};
+      const obj = JSON.parse(raw);
+      return (obj && typeof obj === 'object') ? obj : {};
+    } catch (_) { return {}; }
+  }
+
+  function saveLabChecks(map) {
+    try { localStorage.setItem(LAB_STORAGE_KEY, JSON.stringify(map || {})); } catch (_) {}
+    try {
+      if (root.DB && typeof root.DB.setMeta === 'function') {
+        root.DB.setMeta('lab-checks', map || {}).catch(() => {});
+      }
+    } catch (_) {}
+  }
+
+  // 启动或恢复备份后调用：把 DB.meta 里的打卡与已读与本机 localStorage 取并集回写
+  async function syncMetaFromDB() {
+    if (!root.DB || typeof root.DB.getMeta !== 'function') return false;
+    try {
+      // 1) 实战打卡（按 updatedAt 取新，已勾优先保留）
+      const dbLabs = (await root.DB.getMeta('lab-checks')) || {};
+      const localLabs = loadLabChecks();
+      const mergedLabs = Object.assign({}, localLabs);
+      Object.keys(dbLabs || {}).forEach(k => {
+        const v = dbLabs[k];
+        const cur = mergedLabs[k];
+        if (!cur || ((v && v.updatedAt) || 0) >= ((cur && cur.updatedAt) || 0)) mergedLabs[k] = v;
+      });
+      saveLabChecks(mergedLabs);
+
+      // 2) 精讲已读集合（按课程取并集，绝不覆盖丢失）
+      const dbReads = (await root.DB.getMeta(READ_SETS_META_KEY)) || {};
+      Object.keys(dbReads || {}).forEach(cid => {
+        const arr = Array.isArray(dbReads[cid]) ? dbReads[cid] : [];
+        if (!arr.length) return;
+        const merged = loadReadSet(cid);
+        arr.forEach(id => { if (id) merged.add(String(id)); });
+        try { localStorage.setItem(readStorageKey(cid), JSON.stringify(Array.from(merged))); } catch (_) {}
+      });
+      try {
+        await root.DB.setMeta(READ_SETS_META_KEY, collectAllReadSets());
+      } catch (_) {}
+      return true;
+    } catch (_) { return false; }
+  }
+
+  function moduleMetaOf(courseKey, lessonId) {
+    const LR = root.LearningRoadmap;
+    if (!LR) return { priority: 'P1', scopeTip: '', resources: [], labs: [] };
+    return LR.getModuleMeta(courseKey, lessonId);
+  }
+
+  function priorityShort(priority) {
+    const LR = root.LearningRoadmap;
+    if (!LR) return priority || 'P1';
+    return LR.getPriorityInfo(priority).short;
+  }
+
+  function doneLabCount(labs) {
+    const checks = loadLabChecks();
+    return (labs || []).filter(l => checks[l.id] && checks[l.id].done).length;
+  }
+
+  function playSfx(fn) {
+    try {
+      if (root.SFX && typeof root.SFX[fn] === 'function') root.SFX[fn]();
+    } catch (_) {}
   }
 
   function matchLessonQuestions(lesson, questions) {
@@ -198,10 +299,18 @@
       '<div class="ai-lesson-list">' + (course.lessons || []).map(lesson => {
         const matched = matchLessonQuestions(lesson, questions);
         const isDone = readSet.has(lesson.id);
-        return '<button class="ai-lesson-card' + (isDone ? ' is-read' : '') + '" data-lesson="' + esc(lesson.id) + '">' +
+        // v63：优先级徽标 + 防死磕降噪 + 15 分钟实操打卡进度
+        const meta = moduleMetaOf(courseKey, lesson.id);
+        const isP2 = meta.priority === 'P2';
+        const labs = meta.labs || [];
+        const doneLabs = doneLabCount(labs);
+        return '<button class="ai-lesson-card' + (isDone ? ' is-read' : '') + (isP2 ? ' is-p2' : '') + '" data-lesson="' + esc(lesson.id) + '">' +
           '<span class="ai-lesson-number">' + ('0' + lesson.number).slice(-2) + '</span>' +
-          '<span class="ai-lesson-copy"><b>' + esc(lesson.title) + '</b><small>' +
+          '<span class="ai-lesson-copy"><b>' + esc(lesson.title) +
+          '<span class="prio-pill prio-' + esc(String(meta.priority || 'P1').toLowerCase()) + '">' + esc(priorityShort(meta.priority)) + '</span></b><small>' +
           matched.length + ' 道配套题 · ' + (isDone ? '已阅读 ✔' : '点击阅读精讲') +
+          (labs.length ? ' · 实操 ' + doneLabs + '/' + labs.length : '') +
+          (isP2 ? ' · 选修延后' : '') +
           '</small></span><span class="ai-arrow">›</span></button>';
       }).join('') + '</div>' +
       (isSecondary ? '<div class="ai-course-note">本课为 AI 财务拓展专题；主修内容聚焦通用计算机工程与 AI 系统架构。</div>' : '');
@@ -243,18 +352,77 @@
     const questions = await DB.listQuestions(bank.id);
     const related = matchLessonQuestions(lesson, questions);
 
+    // v63：优先级元数据 / 学习边界 / 外部直达 / 15 分钟实战打卡
+    const meta = moduleMetaOf(courseKey, lesson.id);
+    const resources = meta.resources || [];
+    const labs = meta.labs || [];
+    const labChecks = loadLabChecks();
+    const doneN = labs.filter(l => labChecks[l.id] && labChecks[l.id].done).length;
+    const lessons = course.lessons || [];
+    const idx = lessons.findIndex(l => l.id === lesson.id);
+    const nextLesson = idx >= 0 && idx + 1 < lessons.length ? lessons[idx + 1] : null;
+
     view().innerHTML =
       '<div class="ai-reading-toolbar">' +
       '<button class="btn secondary" id="aiAllLessons">‹ 全部模块</button>' +
-      '<span>' + lesson.number + ' / ' + (course.lessons || []).length + '</span>' +
+      '<span class="prio-pill prio-' + esc(String(meta.priority || 'P1').toLowerCase()) + '">' + esc(priorityShort(meta.priority)) + '</span>' +
+      '<span>' + lesson.number + ' / ' + lessons.length + '</span>' +
       '</div>' +
+      (meta.scopeTip ? '<div class="scope-tip">💡 <b>学习边界：</b>' + esc(meta.scopeTip) + '</div>' : '') +
+      (resources.length
+        ? '<div class="ext-res-card">' +
+          '<div class="ext-res-head">🧭 外部免费中文直达实操（不造轮子）</div>' +
+          '<div class="ext-res-list">' +
+          resources.map(r =>
+            '<a class="ext-res-item" href="' + esc(r.url) + '" target="_blank" rel="noopener noreferrer">' +
+            '<span class="ext-res-title">' + esc(r.title) + ' ↗</span>' +
+            '<span class="ext-res-tip">' + esc(r.tip) + '</span>' +
+            '</a>'
+          ).join('') +
+          '</div></div>'
+        : '') +
       '<article class="ai-article">' + (lesson.markdown ? root.MarkdownLite.render(lesson.markdown) : '<p class="muted">本模块精讲正文待导入。</p>') + '</article>' +
+      (labs.length
+        ? '<div class="lab-card" id="lessonLabCard">' +
+          '<div class="lab-head"><span>🛠️ 15 分钟本地实战打卡</span><b id="labCountBadge">' + doneN + ' / ' + labs.length + '</b></div>' +
+          '<div class="lab-list">' +
+          labs.map(lab => {
+            const isDone = !!(labChecks[lab.id] && labChecks[lab.id].done);
+            return '<label class="lab-item' + (isDone ? ' is-done' : '') + '">' +
+              '<input type="checkbox" data-lab-id="' + esc(lab.id) + '"' + (isDone ? ' checked' : '') + ' />' +
+              '<span>' + esc(lab.text) + '</span></label>';
+          }).join('') +
+          '</div></div>'
+        : '') +
       '<div class="ai-related"><h3>学完练一练</h3>' +
       '<p>本模块配套 ' + related.length + ' 题 · 作答后即时看解析与排查要点</p>' +
       '<button class="btn" id="aiPracticeLesson" ' + (related.length ? '' : 'disabled') + '>练本模块 ' + related.length + ' 题 ›</button>' +
+      (nextLesson ? '<button class="btn secondary" id="aiNextLesson" style="margin-top:8px">下一模块 ›</button>' : '') +
       '</div>';
 
     document.getElementById('aiAllLessons').onclick = () => open(bank);
+    // v63：打卡勾选即时反馈 + 双写持久化
+    const labCard = document.getElementById('lessonLabCard');
+    if (labCard) {
+      labCard.querySelectorAll('input[data-lab-id]').forEach(box => {
+        box.onchange = () => {
+          const id = box.dataset.labId;
+          const map = loadLabChecks();
+          map[id] = { done: !!box.checked, updatedAt: Date.now() };
+          saveLabChecks(map);
+          const item = box.closest('.lab-item');
+          if (item) item.classList.toggle('is-done', !!box.checked);
+          const badge = document.getElementById('labCountBadge');
+          if (badge) {
+            const n = labs.filter(l => map[l.id] && map[l.id].done).length;
+            badge.textContent = n + ' / ' + labs.length;
+          }
+          playSfx(box.checked ? 'right' : 'neutral');
+        };
+      });
+    }
+    const nextBtn = document.getElementById('aiNextLesson');
+    if (nextBtn && nextLesson) nextBtn.onclick = () => read(bank, nextLesson.id);
     const practiceBtn = document.getElementById('aiPracticeLesson');
     if (related.length && practiceBtn) {
       practiceBtn.onclick = () => {
@@ -297,6 +465,9 @@
     isCourse: isCourse,
     findCourseBankFromList: findCourseBankFromList,
     matchLessonQuestions: matchLessonQuestions,
+    loadReadSet: loadReadSet,
+    loadLabChecks: loadLabChecks,
+    syncMetaFromDB: syncMetaFromDB,
     isReading: () => lessonReading
   };
 })(typeof self !== 'undefined' ? self : this);

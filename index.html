@@ -38,46 +38,57 @@
     <div id="examCard" class="exam-card hidden"></div>
     <!-- F2：全站累计统计卡（题数/时长/连续打卡），由 renderHomeStats 填充 -->
     <div id="homeStats" class="home-stats hidden"></div>
+    <!-- v63：实战主线驾驶舱（餐饮落地 → 开放 App → 信息化财务） -->
+    <div id="roadmapCard" class="roadmap-card hidden"></div>
     <!-- v40：学习报告 -->
     <div id="studyReport" class="study-report hidden"></div>
-    <div class="seg" id="importSeg" style="margin-bottom:14px">
-      <button data-v="file" class="on">📂 选择文件</button>
-      <button data-v="paste">📋 粘贴文本</button>
-      <button data-v="slice">✂️ 切片导出</button>
-    </div>
-    <div class="drop" id="dropZone">
-      📥 点击选择（可一次多选）或把 .md / .txt 文件 / 整个文件夹拖到这里<br />
-      <span class="muted" style="font-size:13px">自动解析成选择题 / 判断题 / 名词解释</span>
-    </div>
-    <input type="file" id="fileInput" accept=".md,.markdown,.txt,.text" multiple class="hidden" />
-    <div id="sliceArea" class="hidden">
-      <div class="drop" id="sliceDrop">
-        ✂️ 点击选择多个原始 .md / .txt（可拖入文件或文件夹）<br />
-        <span class="muted" style="font-size:13px">原文逐字切片（≤6000 字/片、题块边界切）→ 下载后送 AI 按《题库导入排版规范》修正 → 再导入</span>
-      </div>
-      <input type="file" id="sliceInput" accept=".md,.markdown,.txt,.text" multiple class="hidden" />
-    </div>
-    <div id="pasteArea" class="hidden">
-      <div class="field">
-        <label>题库名称（留空则自动识别文件名/标题）</label>
-        <input type="text" id="pasteName" placeholder="例如：计算机网络与 HTTP 重点" />
-      </div>
-      <div class="field">
-        <label>把 OCR 软件（图片转 markdown）导出的 .md / 笔记文本粘贴到这里</label>
-        <textarea id="pasteText" rows="9" placeholder="支持规范格式与自由笔记，参见 README…"></textarea>
-      </div>
-      <div class="muted" style="font-size:13px;margin:-6px 0 12px">
-        💡 工作流：PC 用「图片转 markdown」OCR → 导出 .md → 传到手机 → 在这里粘贴 → 自动转题库
-      </div>
-      <button class="btn" id="pasteImport">解析并导入题库 ›</button>
-    </div>
-    <label class="import-opt" id="forceNewWrap">
-      <input type="checkbox" id="forceNewBank" />
-      <span>强制新建题库<span class="muted">默认：10 分钟内继续导入会并入上一个题库</span></span>
-    </label>
     <div id="bankList"></div>
     <!-- v31：跨库刷题入口（多题库混合 / 只做选择题） -->
     <div class="mix-entry" id="mixEntry">🔀 主修跨库综合练 · 混合多个题库 / 按题型筛选 ›</div>
+    <!-- v63：导入工具默认折叠，把第一屏还给实战主线与主修课 -->
+    <div class="import-section">
+      <button type="button" class="secondary-toggle" id="importToggle">
+        <span>📥 导入自定义题库 / 粘贴笔记 / 切片工具</span>
+        <span id="importToggleArrow">▸ 展开</span>
+      </button>
+      <div id="importDrawer" class="import-drawer hidden">
+        <div class="seg" id="importSeg" style="margin-bottom:14px">
+          <button data-v="file" class="on">📂 选择文件</button>
+          <button data-v="paste">📋 粘贴文本</button>
+          <button data-v="slice">✂️ 切片导出</button>
+        </div>
+        <div class="drop" id="dropZone">
+          📥 点击选择（可一次多选）或把 .md / .txt 文件 / 整个文件夹拖到这里<br />
+          <span class="muted" style="font-size:13px">自动解析成选择题 / 判断题 / 名词解释</span>
+        </div>
+        <input type="file" id="fileInput" accept=".md,.markdown,.txt,.text" multiple class="hidden" />
+        <div id="sliceArea" class="hidden">
+          <div class="drop" id="sliceDrop">
+            ✂️ 点击选择多个原始 .md / .txt（可拖入文件或文件夹）<br />
+            <span class="muted" style="font-size:13px">原文逐字切片（≤6000 字/片、题块边界切）→ 下载后送 AI 按《题库导入排版规范》修正 → 再导入</span>
+          </div>
+          <input type="file" id="sliceInput" accept=".md,.markdown,.txt,.text" multiple class="hidden" />
+        </div>
+        <div id="pasteArea" class="hidden">
+          <div class="field">
+            <label>题库名称（留空则自动识别文件名/标题）</label>
+            <input type="text" id="pasteName" placeholder="例如：计算机网络与 HTTP 重点" />
+          </div>
+          <div class="field">
+            <label>把 OCR 软件（图片转 markdown）导出的 .md / 笔记文本粘贴到这里</label>
+            <textarea id="pasteText" rows="9" placeholder="支持规范格式与自由笔记，参见 README…"></textarea>
+          </div>
+          <div class="muted" style="font-size:13px;margin:-6px 0 12px">
+            💡 工作流：PC 用「图片转 markdown」OCR → 导出 .md → 传到手机 → 在这里粘贴 → 自动转题库
+          </div>
+          <button class="btn" id="pasteImport">解析并导入题库 ›</button>
+        </div>
+        <label class="import-opt" id="forceNewWrap">
+          <input type="checkbox" id="forceNewBank" />
+          <span>强制新建题库<span class="muted">默认：10 分钟内继续导入会并入上一个题库</span></span>
+        </label>
+      </div>
+    </div>
     <div class="home-tools">
       <button class="btn secondary" id="backupBtn">💾 导出备份</button>
       <button class="btn secondary" id="restoreBtn">📥 恢复备份</button>
@@ -145,6 +156,12 @@
       <div class="seg" id="rangeSeg">
         <button data-v="all" class="on">全部题目</button>
         <button data-v="chapter">按章节选</button>
+      </div>
+      <!-- v63：优先级分层过滤（背题 / 刷题 / 考试三模式通用） -->
+      <div class="seg hidden" id="prioritySeg">
+        <button data-v="all" class="on">全部考点</button>
+        <button data-v="P0">🎯 仅 P0 必拿</button>
+        <button data-v="P0P1">P0 + P1</button>
       </div>
       <!-- v30：做题顺序（仅刷题）/ 背书方案（仅背题） -->
       <div class="seg hidden" id="orderSeg">
@@ -368,6 +385,15 @@
         <div id="mixBanks" class="chapter-picker" style="max-height:200px;margin-top:4px"></div>
         <button class="btn secondary" id="mixAll" style="width:100%;margin-top:8px">全选 / 全不选</button>
       </div>
+      <div class="field">
+        <button type="button" class="btn secondary" id="mixPresetP0" style="width:100%;margin-bottom:8px">🚀 一键勾选实战主线 P0（CS + AI + 财务核心）</button>
+        <label>优先级筛选</label>
+        <div class="seg" id="mixPrioritySeg">
+          <button data-v="all" class="on">全部考点</button>
+          <button data-v="P0">🎯 仅 P0 必拿</button>
+          <button data-v="P0P1">P0 + P1</button>
+        </div>
+      </div>
       <div class="field"><label>题型</label>
         <div class="seg" id="mixTypeSeg">
           <button data-v="all" class="on">全部题型</button><button data-v="choice">✅ 选择题</button>
@@ -402,6 +428,7 @@
   <script src="course-ai.js"></script>
   <script src="course-finance.js"></script>
   <script src="courses-registry.js"></script>
+  <script src="learning-roadmap.js"></script>
   <script src="markdown-lite.js"></script>
   <script src="course-ui.js"></script>
   <script src="parser.js"></script>

@@ -195,6 +195,8 @@
     safe(renderExamCard(), '加载考试计划失败');
     refreshResumeBar();
     safe(renderStudyReport(), '加载学习报告失败');
+    // v63：首页第一屏的实战主线驾驶舱
+    safe(renderRoadmapCard(), '加载实战主线失败');
 
     const list = $('#bankList');
     list.innerHTML = '';
@@ -264,6 +266,102 @@
       wrap.appendChild(secBody);
       list.appendChild(wrap);
     }
+  }
+
+  // ---------- v63：实战主线驾驶舱 + 精讲直达 ----------
+  // 从首页主线直达某模块精讲：必须先把 S.bank / S.questions 装好，
+  // 否则精讲页底部的「练本模块」会因为 S.bank 为空而静默失效
+  async function openCourseLesson(courseId, lessonId) {
+    const rawBanks = await DB.listBanks();
+    const banks = rawBanks.map(b => DB.normalizeBankMetadata ? DB.normalizeBankMetadata(b) : b);
+    const bank = banks.find(b => b.courseId === courseId || b.id === courseId);
+    if (!bank) { toast('该课程尚未入库或已被隐藏，可在设置中恢复内置课程'); return; }
+    S.mixed = false;
+    S.bank = bank;
+    S.questions = await DB.listQuestions(bank.id);
+    S.pool = S.questions.slice();
+    S.outline = await DB.getOutline(bank.id);
+    if (window.CourseUI) await CourseUI.read(bank, lessonId);
+  }
+
+  function roadmapNodeState(node) {
+    const readSet = (window.CourseUI && CourseUI.loadReadSet) ? CourseUI.loadReadSet(node.courseId) : new Set();
+    const isRead = readSet.has(node.lessonId);
+    const meta = window.LearningRoadmap.getModuleMeta(node.courseId, node.lessonId);
+    const labs = meta.labs || [];
+    let labDone = true;
+    if (labs.length) {
+      const checks = (window.CourseUI && CourseUI.loadLabChecks) ? CourseUI.loadLabChecks() : {};
+      labDone = labs.every(l => checks[l.id] && checks[l.id].done);
+    }
+    return { isRead: isRead, labDone: labDone, labs: labs, priority: meta.priority, full: isRead && labDone };
+  }
+
+  async function renderRoadmapCard() {
+    const card = $('#roadmapCard');
+    if (!card) return;
+    if (!window.LearningRoadmap || !window.CourseUI || !CourseUI.loadReadSet) {
+      card.classList.add('hidden');
+      return;
+    }
+
+    const nodes = LearningRoadmap.getAllTrackNodes();
+    const states = nodes.map(n => roadmapNodeState(n));
+    const total = nodes.length;
+    const readN = states.filter(s => s.isRead).length;
+    const labTotal = states.reduce((s, x) => s + x.labs.length, 0);
+    const labN = states.reduce((s, x) => s + x.labs.filter(l => {
+      const checks = CourseUI.loadLabChecks();
+      return checks[l.id] && checks[l.id].done;
+    }).length, 0);
+    const nextIdx = states.findIndex(s => !s.full);
+    const nextNode = nextIdx >= 0 ? nodes[nextIdx] : nodes[total - 1];
+
+    let curStageId = nextNode.stageId;
+    try {
+      const saved = localStorage.getItem('roadmap-stage');
+      if (saved && LearningRoadmap.TRACK_STAGES.some(st => st.id === saved)) curStageId = saved;
+    } catch (_) {}
+
+    const pct = Math.round(((readN + (labTotal ? labN / labTotal : readN)) / (total + (labTotal ? labTotal : total))) * 100);
+    const stage = LearningRoadmap.TRACK_STAGES.find(st => st.id === curStageId) || LearningRoadmap.TRACK_STAGES[0];
+
+    card.innerHTML =
+      `<div class="rm-head"><span class="rm-title">🚀 实战主线驾驶舱</span>` +
+      `<span class="rm-stat">精讲 ${readN}/${total} · 实操 ${labN}/${labTotal}</span></div>` +
+      `<div class="rm-bar"><span style="width:${pct}%"></span></div>` +
+      `<button type="button" class="rm-next-btn" id="rmNextBtn"><span>▶️ 继续下一站：${esc(nextNode.shortTitle)}</span><span>›</span></button>` +
+      `<div class="rm-tabs">` +
+      LearningRoadmap.TRACK_STAGES.map(st =>
+        `<button type="button" class="rm-tab${st.id === stage.id ? ' on' : ''}" data-stage="${esc(st.id)}">${esc(st.badge)} · ${esc(st.title)}</button>`
+      ).join('') +
+      `</div>` +
+      `<div class="rm-nodes">` +
+      stage.nodes.map(n => {
+        const st = roadmapNodeState(n);
+        const p = st.priority || 'P1';
+        return `<button type="button" class="rm-node${st.full ? ' is-done' : ''}" data-course="${esc(n.courseId)}" data-lesson="${esc(n.lessonId)}">` +
+          `<span class="rm-node-top"><span class="rm-node-name">${esc(n.shortTitle)}</span>` +
+          `<span class="prio-pill prio-${esc(p.toLowerCase())}">${esc(LearningRoadmap.getPriorityInfo(p).short)}</span></span>` +
+          `<span class="rm-node-meta"><span>${st.isRead ? '📖 已读' : '📖 未读'}</span>` +
+          `<span>${st.labs.length ? (st.labDone ? '🛠 实操 ✔' : '🛠 实操待做') : '🛠 无实操'}</span></span>` +
+          `</button>`;
+      }).join('') +
+      `</div>` +
+      `<div class="rm-milestone">${esc(stage.milestone)}</div>`;
+    card.classList.remove('hidden');
+
+    const nb = $('#rmNextBtn');
+    if (nb) nb.onclick = () => safe(openCourseLesson(nextNode.courseId, nextNode.lessonId), '打开精讲失败');
+    card.querySelectorAll('.rm-tab').forEach(t => {
+      t.onclick = () => {
+        try { localStorage.setItem('roadmap-stage', t.dataset.stage); } catch (_) {}
+        safe(renderRoadmapCard(), '切换阶段失败');
+      };
+    });
+    card.querySelectorAll('.rm-node').forEach(b => {
+      b.onclick = () => safe(openCourseLesson(b.dataset.course, b.dataset.lesson), '打开精讲失败');
+    });
   }
 
   // ---------- F2 统计面板 ----------
@@ -551,6 +649,43 @@
     const b = $('#mixTypeSeg').querySelector('button.on');
     return b ? b.dataset.v : 'all';
   }
+  // v63：跨库优先级筛选（全部 / 仅 P0 / P0+P1）
+  function mixPrioSel() {
+    const seg = $('#mixPrioritySeg');
+    if (!seg) return 'all';
+    const b = seg.querySelector('button.on');
+    return b ? b.dataset.v : 'all';
+  }
+  function applyMixPrio(qs, bankIdToCourse) {
+    const prio = mixPrioSel();
+    if (prio === 'all' || !window.LearningRoadmap || !window.CoursesRegistry) return qs;
+    const resolver = (q) => {
+      if (bankIdToCourse && bankIdToCourse[q.bankId]) return bankIdToCourse[q.bankId];
+      return CoursesRegistry.byCourseId(q.bankId) ||
+        (q.lessonId ? CoursesRegistry.byCourseId(String(q.bankId).replace(/-local-.*$/, '')) : null);
+    };
+    return LearningRoadmap.filterQuestionsByPriority(qs, prio, resolver);
+  }
+  // 实际入库 bankId -> 课程对象（内置库 bank.id 可能是 xxx-local-uid，必须按 courseId 归一）
+  async function buildBankCourseMap() {
+    const map = {};
+    try {
+      const rawBanks = await DB.listBanks();
+      rawBanks.forEach(b => {
+        if (!b || !window.CoursesRegistry) return;
+        const course = CoursesRegistry.byBank(DB.normalizeBankMetadata ? DB.normalizeBankMetadata(b) : b);
+        if (course) map[b.id] = course;
+      });
+    } catch (_) {}
+    return map;
+  }
+  async function mixPickedQuestions(ids) {
+    let qs = [];
+    for (const id of ids) qs = qs.concat((await DB.listQuestions(id)) || []);
+    const set = MIX_TYPE_SETS[mixTypeSel()];
+    if (set) qs = qs.filter(q => set.indexOf(q.type) >= 0);
+    return applyMixPrio(qs, await buildBankCourseMap());
+  }
   async function openMixModal() {
     const rawBanks = await DB.listBanks();
     const banks = rawBanks.map(b => DB.normalizeBankMetadata ? DB.normalizeBankMetadata(b) : b);
@@ -565,7 +700,7 @@
         const isPrimary = b.tier === 'primary';
         if (!isPrimary && !showSec) return '';
         const badge = isPrimary ? '主修' : (b.tier === 'secondary' ? '拓展' : '自建');
-        return `<label class="ck-row"><input type="checkbox" data-id="${esc(b.id)}" data-tier="${esc(b.tier)}" ${isPrimary ? 'checked' : ''}>` +
+        return `<label class="ck-row"><input type="checkbox" data-id="${esc(b.id)}" data-course="${esc(b.courseId || '')}" data-tier="${esc(b.tier)}" ${isPrimary ? 'checked' : ''}>` +
           `<span>${esc(b.name)} [${badge}]（${b.count || 0} 题）</span></label>`;
       }).join('') || '<div class="muted" style="padding:8px;font-size:13px">主修课程暂无入库题目，可勾选上方“包含拓展与自建题库”后混刷。</div>';
       $('#mixBanks').querySelectorAll('input').forEach(i => { i.onchange = updateMixHint; });
@@ -581,10 +716,8 @@
   async function updateMixHint() {
     const ids = Array.from($('#mixBanks').querySelectorAll('input:checked')).map(i => i.dataset.id);
     const t = mixTypeSel();
-    let qs = [];
-    for (const id of ids) qs = qs.concat((await DB.listQuestions(id)) || []);
-    const set = MIX_TYPE_SETS[t];
-    const n = set ? qs.filter(q => set.indexOf(q.type) >= 0).length : qs.length;
+    const qs = ids.length ? await mixPickedQuestions(ids) : [];
+    const n = qs.length;
     $('#mixHint').textContent = ids.length
       ? `已选 ${ids.length} 个题库 · ${t === 'all' ? '全部题型' : (t === 'choice' ? '选择题' : (t === 'judge' ? '判断题' : '主观题'))} 共 ${n} 题`
       : '至少勾选一个题库';
@@ -594,10 +727,7 @@
     const { ids, n } = await updateMixHint();
     if (!ids.length) { toast('至少勾选一个题库'); return; }
     if (!n) { toast('所选题型在这些题库里没有题'); return; }
-    let qs = [];
-    for (const id of ids) qs = qs.concat((await DB.listQuestions(id)) || []);
-    const set = MIX_TYPE_SETS[mixTypeSel()];
-    S.pool = set ? qs.filter(q => set.indexOf(q.type) >= 0) : qs;
+    S.pool = await mixPickedQuestions(ids);
     S.mixed = true;
     const ob = $('#mixOrderSeg').querySelector('button.on');
     $('#mixModal').classList.add('hidden');
@@ -609,10 +739,7 @@
     const { ids, n } = await updateMixHint();
     if (!ids.length) { toast('至少勾选一个题库'); return; }
     if (!n) { toast('所选题型在这些题库里没有题'); return; }
-    let qs = [];
-    for (const id of ids) qs = qs.concat((await DB.listQuestions(id)) || []);
-    const set = MIX_TYPE_SETS[mixTypeSel()];
-    const pool = set ? qs.filter(q => set.indexOf(q.type) >= 0) : qs;
+    const pool = await mixPickedQuestions(ids);
     if (!pool.length) { toast('没有可保存的题目'); return; }
 
     // 按原顺序排列（不打乱）
@@ -1179,6 +1306,9 @@
     });
     if (wb.view === 'active' && items.length) {
       const list = items.map(it => it.question);
+      // v63：#wrongExport 是动态渲染出来的，必须在这里绑定，否则点击无反应
+      const wExp = $('#wrongExport');
+      if (wExp) wExp.onclick = () => safe(exportWrongBook(), '导出错题失败');
       $('#wbPractice').onclick = () => safe(startPractice({ list, title: '错题重练', order: localStorage.getItem('ord-wrong') || 'seq',
         source: { kind: 'wrong', bankId: S.bank.id, type: wb.type, chapter: wb.chapter, scopeIds: list.map(q => q.id) } }), '开始重练失败');
       // 背错题不做 SM2 due 过滤：错题就是要全部过一遍
@@ -3193,15 +3323,32 @@
     return Array.prototype.map.call($('#chapterPicker').querySelectorAll('input:checked'), i => i.value);
   }
 
+  // v63：当前范围选择栏的优先级过滤（all / P0 / P0P1）；非内置课程不显示
+  function prioFilterAvailable() {
+    return !!(window.CourseUI && CourseUI.isCourse(S.bank) && window.LearningRoadmap);
+  }
+  function currentPrioFilter() {
+    const seg = $('#prioritySeg');
+    if (!seg || seg.classList.contains('hidden')) return 'all';
+    const on = seg.querySelector('button.on');
+    return on ? on.dataset.v : 'all';
+  }
+  function applyPrioFilter(list) {
+    const prio = currentPrioFilter();
+    if (prio === 'all' || !window.LearningRoadmap || !window.CoursesRegistry) return list;
+    const course = CoursesRegistry.byBank(S.bank);
+    return LearningRoadmap.filterQuestionsByPriority(list, prio, course);
+  }
+
   function updateRangeHint() {
     const on = $('#rangeSeg').querySelector('button.on');
     const v = on ? on.dataset.v : 'all';
-    if (v === 'all') { $('#rangeHint').textContent = `${S.questions.length} 题`; return; }
+    if (v === 'all') { $('#rangeHint').textContent = `${applyPrioFilter(S.questions).length} 题`; return; }
     const ids = selectedChapterIds();
     if (!ids.length) { $('#rangeHint').textContent = '未选章节'; return; }
     const paths = DB.expandChapterPaths(S.outline, ids);
-    const n = S.questions.filter(q => paths.has(DB.chapterKey(q))).length;
-    $('#rangeHint').textContent = `${n} 题`;
+    const base = S.questions.filter(q => paths.has(DB.chapterKey(q)));
+    $('#rangeHint').textContent = `${applyPrioFilter(base).length} 题`;
   }
 
   function openRangePicker(mode) {
@@ -3228,6 +3375,21 @@
     $('#planSeg').querySelectorAll('button').forEach(b => b.onclick = () => { segOn('#planSeg', b.dataset.v); localStorage.setItem('ord-memorize', b.dataset.v); });
     $('#memTypeSeg').querySelectorAll('button').forEach(b => b.onclick = () => { segOn('#memTypeSeg', b.dataset.v); localStorage.setItem('memtype', b.dataset.v); });
     buildChapterPicker();
+    // v63：优先级分层过滤段（仅内置课程显示，记住上次选择）
+    const prioSeg = $('#prioritySeg');
+    if (prioSeg) {
+      const show = prioFilterAvailable();
+      prioSeg.classList.toggle('hidden', !show);
+      if (show) {
+        const savedPrio = (() => { try { return localStorage.getItem('prio-filter') || 'all'; } catch (_) { return 'all'; } })();
+        prioSeg.querySelectorAll('button').forEach(x => x.classList.toggle('on', x.dataset.v === savedPrio));
+        prioSeg.querySelectorAll('button').forEach(b => b.onclick = () => {
+          prioSeg.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+          try { localStorage.setItem('prio-filter', b.dataset.v); } catch (_) {}
+          updateRangeHint();
+        });
+      }
+    }
     updateRangeHint();
     $('#rangeStart').onclick = () => {
       const on = $('#rangeSeg').querySelector('button.on');
@@ -3239,6 +3401,11 @@
         const paths = DB.expandChapterPaths(S.outline, ids);
         list = S.questions.filter(q => paths.has(DB.chapterKey(q)));
         if (!list.length) { toast('这些章节下还没有题目'); return; }
+      }
+      // v63：按优先级过滤（全部 / 仅 P0 / P0+P1）
+      if (currentPrioFilter() !== 'all') {
+        list = applyPrioFilter(list);
+        if (!list.length) { toast('当前章节下没有符合该优先级的题目'); return; }
       }
       bar.classList.add('hidden');
       clearModeSel();
@@ -3761,11 +3928,15 @@
     pendingDump = null;
   }
   // 恢复/合并后数据整体变了：一律回首页重走，避免停留在已被替换的旧题库视图上
-  function refreshAfterRestore() {
+  async function refreshAfterRestore() {
     S.bank = null; S.questions = []; S.pool = []; S.outline = []; S.mixed = false;
     setBack('home');
     $('#title').textContent = '计算机与 AI 学习空间';
     showView('home');
+    // v63：恢复后把 DB.meta 里的打卡与已读同步回 localStorage（并集，不丢进度）
+    if (window.CourseUI && CourseUI.syncMetaFromDB) {
+      try { await CourseUI.syncMetaFromDB(); } catch (_) {}
+    }
     safe(renderHome(), '刷新列表失败');
   }
 
@@ -3803,6 +3974,21 @@
     dz.addEventListener('drop', e => importDropped(e.dataTransfer, 'import'));
     // 导入方式切换 / 粘贴导入
     $('#importSeg').querySelectorAll('button').forEach(b => b.onclick = () => switchImport(b.dataset.v));
+    // v63：导入工具区默认折叠，把第一屏还给实战主线与主修课
+    const impToggle = $('#importToggle');
+    const impDrawer = $('#importDrawer');
+    const impArrow = $('#importToggleArrow');
+    if (impToggle && impDrawer) {
+      const syncImportLabel = () => {
+        const open = !impDrawer.classList.contains('hidden');
+        if (impArrow) impArrow.textContent = open ? '▾ 收起' : '▸ 展开';
+      };
+      impToggle.onclick = () => {
+        impDrawer.classList.toggle('hidden');
+        syncImportLabel();
+      };
+      syncImportLabel();
+    }
     $('#pasteImport').onclick = handlePaste;
     // v8：切片导出（可选入口，与直接导入互不影响）
     const si = $('#sliceInput');
@@ -4038,6 +4224,29 @@
       boxes.forEach(b => { b.checked = !allOn; });
       safe(updateMixHint(), '统计失败');
     };
+    // v63：跨库优先级筛选段
+    const mixPrioSeg = $('#mixPrioritySeg');
+    if (mixPrioSeg) {
+      mixPrioSeg.querySelectorAll('button').forEach(b => b.onclick = () => {
+        mixPrioSeg.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+        safe(updateMixHint(), '统计失败');
+      });
+    }
+    // v63：一键勾选实战主线 P0（CS + AI + 财务三库），并把优先级锁到 P0
+    const mixPreset = $('#mixPresetP0');
+    if (mixPreset) {
+      mixPreset.onclick = () => {
+        const inc = $('#mixIncludeSecondary');
+        if (inc && !inc.checked) { inc.checked = true; if (inc.onchange) inc.onchange(); }
+        const want = new Set(['cs-basics-v1', 'ai-eng-v1', 'ai-finance-120-v1']);
+        $('#mixBanks').querySelectorAll('input').forEach(i => {
+          i.checked = want.has(i.dataset.id) || want.has(i.dataset.course);
+        });
+        if (mixPrioSeg) mixPrioSeg.querySelectorAll('button').forEach(x => x.classList.toggle('on', x.dataset.v === 'P0'));
+        safe(updateMixHint(), '统计失败');
+        toast('已锁定实战主线 P0 核心题');
+      };
+    }
     $('#mixStart').onclick = () => safe(startMixed(), '开始跨库刷题失败');
     const smb = $('#mixSave');
     if (smb) smb.onclick = () => safe(saveMixedBank(), '保存跨库题库失败');
@@ -4164,12 +4373,21 @@
     await safe((async () => {
       if (window.CourseUI) {
         await CourseUI.install();
+        // v63：启动时把 DB.meta 里的实战打卡与精讲已读同步回 localStorage
+        if (CourseUI.syncMetaFromDB) { try { await CourseUI.syncMetaFromDB(); } catch (_) {} }
         CourseUI.bind({
           getCurrentBank: () => S.bank,
           backToBank: id => openBank(id),
           openHome: () => openHomeView(),
           openImport: () => {
             openHomeView();
+            // v63：导入区默认折叠 —— 先自动展开再切到粘贴区
+            const drawer = $('#importDrawer');
+            const arrow = $('#importToggleArrow');
+            if (drawer && drawer.classList.contains('hidden')) {
+              drawer.classList.remove('hidden');
+              if (arrow) arrow.textContent = '▾ 收起';
+            }
             const fileBtn = $('#importSeg') && $('#importSeg').querySelector('[data-v="paste"]');
             if (fileBtn) fileBtn.click();
           },

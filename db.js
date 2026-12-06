@@ -1157,6 +1157,39 @@
       metaOut.push({ key: 'dismissed-builtins', value: mergedDism, updatedAt: Date.now() });
     }
 
+    // v63：合并实战打卡状态（lab-checks）——按 updatedAt 取新，且已勾项优先保留
+    const dLabs = (dump.meta || []).filter(m => m && m.key === 'lab-checks')[0] || null;
+    const lLabs = (L.meta || []).filter(m => m && m.key === 'lab-checks')[0] || null;
+    if (dLabs || lLabs) {
+      const mergedLabs = Object.assign({}, (lLabs && lLabs.value) || {});
+      Object.entries((dLabs && dLabs.value) || {}).forEach(([k, v]) => {
+        const cur = mergedLabs[k];
+        if (!cur || ((v && v.updatedAt) || 0) >= ((cur && cur.updatedAt) || 0)) {
+          mergedLabs[k] = v;
+        }
+      });
+      metaOut.push({ key: 'lab-checks', value: mergedLabs, updatedAt: Date.now() });
+    }
+
+    // v63：合并精讲已读集合（course-read-sets）——按课程 ID 取并集，绝不覆盖丢失
+    const dReads = (dump.meta || []).filter(m => m && m.key === 'course-read-sets')[0] || null;
+    const lReads = (L.meta || []).filter(m => m && m.key === 'course-read-sets')[0] || null;
+    if (dReads || lReads) {
+      const mergedReads = {};
+      const allCourseKeys = new Set([
+        ...Object.keys((lReads && lReads.value) || {}),
+        ...Object.keys((dReads && dReads.value) || {})
+      ]);
+      allCourseKeys.forEach(cid => {
+        const set = new Set([
+          ...(((lReads && lReads.value && lReads.value[cid]) || [])),
+          ...(((dReads && dReads.value && dReads.value[cid]) || []))
+        ]);
+        mergedReads[cid] = Array.from(set);
+      });
+      metaOut.push({ key: 'course-read-sets', value: mergedReads, updatedAt: Date.now() });
+    }
+
     return { banks: banks, questions: questions, progress: progress, sessions: sessions,
              goals: gm.goals, meta: metaOut, stats: stats };
   }

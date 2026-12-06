@@ -126,8 +126,11 @@
       for (let i = 0; i < list.length; i++) {
         const q = list[i];
         const p = getProg(q.id);
-        if (!p || !p.seen) t1.push(q);
-        else if ((p.wrong || 0) > (p.right || 0) || p.lastRight === false) t0.push(q);
+        const w = p ? ((p.practice ? (p.practice.wrong || 0) : 0) + (p.exam ? (p.exam.wrong || 0) : 0) + (p.wrong || 0)) : 0;
+        const r = p ? ((p.practice ? (p.practice.correct || 0) : 0) + (p.exam ? (p.exam.correct || 0) : 0) + (p.right || 0)) : 0;
+        const seen = !!(p && (p.seen || (w + r) > 0 || p.lastReviewed || (p.reps || 0) > 0));
+        if (!seen) t1.push(q);
+        else if (w > r || p.lastRight === false || (w > 0 && !p.wrongDismissed && (p.wrongStreak || 0) < 2)) t0.push(q);
         else t2.push(q);
       }
       return shuffleCopy(t0, rand).concat(shuffleCopy(t1, rand), shuffleCopy(t2, rand));

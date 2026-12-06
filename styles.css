@@ -1408,3 +1408,126 @@ body {
 
 .ai-lesson-card.is-read { border-color:var(--line-primary); }
 .ai-lesson-card.ai-lesson-pending { cursor:default; opacity:.9; }
+
+/* ===== v63：实战主线驾驶舱 / 优先级徽标 / 外部直达 / 15分钟实战打卡 ===== */
+.roadmap-card {
+  background: var(--surface); border: 1px solid var(--line-primary);
+  border-radius: 16px; padding: 16px; margin-bottom: 14px;
+  box-shadow: var(--shadow); position: relative; overflow: hidden;
+}
+.roadmap-card::before {
+  content: ""; position: absolute; inset: 0 auto 0 0; width: 4px; background: var(--primary);
+}
+.rm-head {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+  flex-wrap: wrap; margin-bottom: 8px;
+}
+.rm-title { font-size: 16px; font-weight: 800; color: var(--text); }
+.rm-stat { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.rm-bar {
+  height: 6px; background: var(--line); border-radius: 999px; overflow: hidden; margin-bottom: 12px;
+}
+.rm-bar > span {
+  display: block; height: 100%; background: var(--primary); border-radius: 999px;
+  transition: width var(--dur-slow) var(--ease);
+}
+.rm-next-btn {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%; min-height: 46px; padding: 11px 14px; margin-bottom: 12px;
+  border: none; border-radius: 11px; background: var(--primary-d); color: var(--on-primary);
+  font: inherit; font-size: 14px; font-weight: 700; cursor: pointer; text-align: left;
+  box-shadow: 0 4px 12px rgba(18, 63, 138, .20);
+}
+.rm-next-btn:active { transform: scale(.99); }
+.rm-tabs { display: flex; gap: 6px; margin-bottom: 10px; }
+.rm-tab {
+  flex: 1; min-height: 38px; padding: 6px 8px; border: 1px solid var(--line);
+  border-radius: 10px; background: var(--bg); color: var(--muted);
+  font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer;
+}
+.rm-tab.on {
+  background: var(--primary-soft); border-color: var(--primary); color: var(--primary);
+}
+.rm-nodes {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;
+}
+@media (max-width: 400px) { .rm-nodes { grid-template-columns: 1fr; } }
+.rm-node {
+  display: flex; flex-direction: column; gap: 5px; width: 100%; min-height: 54px;
+  padding: 10px 11px; border: 1px solid var(--line); border-radius: 11px;
+  background: var(--bg); color: var(--text); text-align: left; font: inherit; cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
+}
+.rm-node:active { transform: scale(.985); }
+.rm-node.is-done { border-color: var(--ok); background: var(--ok-bg); }
+.rm-node-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.rm-node-name { font-size: 13px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rm-node-meta { font-size: 11.5px; color: var(--muted); display: flex; gap: 8px; }
+.rm-milestone {
+  margin-top: 10px; padding: 8px 10px; border-radius: 9px;
+  background: var(--seg-bg); font-size: 12px; color: var(--muted); line-height: 1.5;
+}
+
+/* 导入区折叠容器 */
+.import-section { margin-top: 14px; }
+.import-drawer { margin-top: 10px; }
+
+/* 三级优先级徽标 */
+.prio-pill {
+  display: inline-block; vertical-align: middle; margin-left: 6px; padding: 1px 7px;
+  border-radius: 999px; font-size: 11px; font-weight: 700; line-height: 1.5; flex: none;
+}
+.prio-p0 { background: var(--primary); color: var(--on-primary); }
+.prio-p1 { background: var(--warn-bg); color: var(--warn); }
+.prio-p2 { background: var(--line-soft); color: var(--muted); }
+.ai-lesson-card.is-p2 { opacity: .76; }
+
+/* 精讲页：学习边界提示条 */
+.scope-tip {
+  margin-bottom: 12px; padding: 10px 13px; border-radius: 11px;
+  background: var(--warn-bg); color: var(--warn);
+  font-size: 13px; line-height: 1.55; border-left: 3px solid var(--warn);
+}
+
+/* 精讲页：外部免费中文直达卡片 */
+.ext-res-card {
+  margin-bottom: 14px; padding: 13px 14px; border-radius: var(--radius);
+  background: var(--surface); border: 1px solid var(--line-primary);
+  box-shadow: var(--shadow-sm);
+}
+.ext-res-head { font-size: 13.5px; font-weight: 700; color: var(--primary); margin-bottom: 8px; }
+.ext-res-list { display: flex; flex-direction: column; gap: 8px; }
+.ext-res-item {
+  display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; min-height: 44px;
+  border-radius: 10px; background: var(--primary-soft); text-decoration: none;
+  border: 1px solid transparent; transition: border-color var(--dur-fast) var(--ease);
+}
+.ext-res-item:active { border-color: var(--primary); }
+.ext-res-title { font-size: 13.5px; font-weight: 700; color: var(--primary); }
+.ext-res-tip { font-size: 12px; color: var(--muted); line-height: 1.45; }
+
+/* 精讲页：15 分钟本地实战打卡卡 */
+.lab-card {
+  margin-top: 16px; padding: 15px 16px; border-radius: var(--radius);
+  background: var(--surface); border: 1px solid var(--line-primary);
+  box-shadow: var(--shadow-sm);
+}
+.lab-head {
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: 15px; font-weight: 700; color: var(--text); margin-bottom: 10px;
+}
+.lab-head b { color: var(--ok); font-variant-numeric: tabular-nums; }
+.lab-list { display: flex; flex-direction: column; gap: 8px; }
+.lab-item {
+  display: flex; align-items: flex-start; gap: 10px; padding: 11px 12px; min-height: 48px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--bg);
+  font-size: 13.5px; line-height: 1.55; cursor: pointer;
+}
+.lab-item input {
+  flex: none; width: 20px; height: 20px; margin-top: 2px;
+  accent-color: var(--ok); cursor: pointer;
+}
+.lab-item.is-done {
+  border-color: var(--ok); background: var(--ok-bg); color: var(--ok);
+}
+.lab-item.is-done span { text-decoration: line-through; opacity: .85; }
