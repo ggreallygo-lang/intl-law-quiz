@@ -280,6 +280,25 @@
     return out;
   }
 
+  /**
+   * 主线总进度百分比（纯函数，供首页驾驶舱与单测共用）。
+   * 口径：精讲条目与实操条目等权，全部完成必须恰好等于 100。
+   * @param {number} readCount 已读节点数
+   * @param {number} totalNodes 主线节点总数
+   * @param {number} labDone 已勾打卡项数
+   * @param {number} labTotal 打卡项总数
+   */
+  function calcTrackProgress(readCount, totalNodes, labDone, labTotal) {
+    const r = Math.max(0, +readCount || 0);
+    const t = Math.max(0, +totalNodes || 0);
+    const ld = Math.max(0, +labDone || 0);
+    const lt = Math.max(0, +labTotal || 0);
+    const denom = t + lt;
+    if (!denom) return 0;
+    // 夹到 0~100，防止外部传入脏数据把进度条撑破
+    return Math.max(0, Math.min(100, Math.round(((r + ld) / denom) * 100)));
+  }
+
   return {
     PRIORITY_META: PRIORITY_META,
     MODULES: MODULES,
@@ -290,6 +309,7 @@
     getModulePriority: getModulePriority,
     getQuestionPriority: getQuestionPriority,
     filterQuestionsByPriority: filterQuestionsByPriority,
-    getAllTrackNodes: getAllTrackNodes
+    getAllTrackNodes: getAllTrackNodes,
+    calcTrackProgress: calcTrackProgress
   };
 });

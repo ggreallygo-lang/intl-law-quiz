@@ -1,0 +1,5 @@
+# AI 工作区记忆（不纳入版本库）
+.workbuddy/
+
+# 临时源码快照（466KB 历史遗留，非项目产物）
+docs/LEXA_source_snapshot.md

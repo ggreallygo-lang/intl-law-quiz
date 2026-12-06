@@ -56,6 +56,36 @@ describe('learning-roadmap.js — v63 优先级分层与实战主线', () => {
     const finP0P1 = LearningRoadmap.filterQuestionsByPriority(fin.questions, 'P0P1', fin);
     assert.ok(finP0P1.length >= finP0.length);
   });
+
+  it('LR3: calcTrackProgress 全通关必须恰好 100%（回归：旧公式分子误用 labN/labTotal 最高只到 36%）', () => {
+    const nodes = LearningRoadmap.getAllTrackNodes();
+    const total = nodes.length;
+    let labTotal = 0;
+    nodes.forEach(n => { labTotal += (LearningRoadmap.getModuleMeta(n.courseId, n.lessonId).labs || []).length; });
+
+    assert.strictEqual(total, 13);
+    assert.ok(labTotal > 0, '主线应含实操打卡项');
+
+    // 全通关：13/13 已读 + labTotal/labTotal 已打卡 → 必须 100%
+    assert.strictEqual(LearningRoadmap.calcTrackProgress(total, total, labTotal, labTotal), 100);
+    // 零进度 → 0
+    assert.strictEqual(LearningRoadmap.calcTrackProgress(0, total, 0, labTotal), 0);
+    // 旧公式在全通关时只有 36%，这里断言新实现不是那个值
+    assert.notStrictEqual(LearningRoadmap.calcTrackProgress(total, total, labTotal, labTotal), 36);
+    // 单调性：进度越多百分比不降
+    const half = Math.floor(labTotal / 2);
+    assert.ok(
+      LearningRoadmap.calcTrackProgress(total, total, labTotal, labTotal) >=
+      LearningRoadmap.calcTrackProgress(Math.ceil(total / 2), total, half, labTotal)
+    );
+    // 脏数据夹紧：超量完成不得超过 100
+    assert.strictEqual(LearningRoadmap.calcTrackProgress(999, total, 999, labTotal), 100);
+    // 除零保护
+    assert.strictEqual(LearningRoadmap.calcTrackProgress(0, 0, 0, 0), 0);
+    // 无实操项时退化为纯精讲进度
+    assert.strictEqual(LearningRoadmap.calcTrackProgress(13, 13, 0, 0), 100);
+    assert.strictEqual(LearningRoadmap.calcTrackProgress(7, 13, 0, 0), Math.round(7 / 13 * 100));
+  });
 });
 
 describe('db.js — v63 打卡与已读进备份并集合并', () => {
@@ -121,6 +151,41 @@ describe('db.js — v63 打卡与已读进备份并集合并', () => {
     assert.ok(!plan.meta.some(m => m.key === 'lab-checks'), '无数据时不应写入空 lab-checks');
     assert.ok(!plan.meta.some(m => m.key === 'course-read-sets'), '无数据时不应写入空 course-read-sets');
     assert.ok(plan.meta.some(m => m.key === 'exam'), '原有 meta 必须保留');
+  });
+
+  it('DB-V63-4: lab-checks 时间戳相等时 done:true 优先（回归：旧 >= 会让平局的 false 盖掉 true）', () => {
+    const dump = baseDump([{ key: 'lab-checks', value: {
+      'cs-m1-1': { done: false, updatedAt: 500 },   // 平局且未勾——不应盖掉本机已勾
+      'cs-m1-2': { done: true, updatedAt: 500 }     // 平局且已勾——应保留
+    }, updatedAt: 500 }]);
+    const local = {
+      banks: [], questions: [], progress: [], sessions: [], goals: [],
+      meta: [{ key: 'lab-checks', value: {
+        'cs-m1-1': { done: true, updatedAt: 500 },
+        'cs-m1-2': { done: true, updatedAt: 500 }
+      }, updatedAt: 500 }]
+    };
+
+    const plan = DB.planMerge(dump, local);
+    const row = plan.meta.find(m => m.key === 'lab-checks');
+    assert.strictEqual(row.value['cs-m1-1'].done, true, '平局时已勾必须保留，不能被备份的未勾盖掉');
+    assert.strictEqual(row.value['cs-m1-2'].done, true);
+  });
+
+  it('DB-V63-5: lab-checks 时间戳不等时仍按 LWW（允许「取消勾选」跨设备同步）', () => {
+    const dump = baseDump([{ key: 'lab-checks', value: {
+      'cs-m2-1': { done: true, updatedAt: 100 }     // 备份较旧
+    }, updatedAt: 100 }]);
+    const local = {
+      banks: [], questions: [], progress: [], sessions: [], goals: [],
+      meta: [{ key: 'lab-checks', value: {
+        'cs-m2-1': { done: false, updatedAt: 900 }   // 本机较新的取消勾选
+      }, updatedAt: 900 }]
+    };
+
+    const plan = DB.planMerge(dump, local);
+    const row = plan.meta.find(m => m.key === 'lab-checks');
+    assert.strictEqual(row.value['cs-m2-1'].done, false, '本机更新的取消勾选应胜出');
   });
 });
 

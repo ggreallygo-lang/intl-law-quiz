@@ -1157,16 +1157,18 @@
       metaOut.push({ key: 'dismissed-builtins', value: mergedDism, updatedAt: Date.now() });
     }
 
-    // v63：合并实战打卡状态（lab-checks）——按 updatedAt 取新，且已勾项优先保留
+    // v63：合并实战打卡状态（lab-checks）——按 updatedAt 取新（LWW），
+    // 时间戳相等时已勾项优先，避免平局把 done:true 误盖成 false
     const dLabs = (dump.meta || []).filter(m => m && m.key === 'lab-checks')[0] || null;
     const lLabs = (L.meta || []).filter(m => m && m.key === 'lab-checks')[0] || null;
     if (dLabs || lLabs) {
       const mergedLabs = Object.assign({}, (lLabs && lLabs.value) || {});
       Object.entries((dLabs && dLabs.value) || {}).forEach(([k, v]) => {
         const cur = mergedLabs[k];
-        if (!cur || ((v && v.updatedAt) || 0) >= ((cur && cur.updatedAt) || 0)) {
-          mergedLabs[k] = v;
-        }
+        if (!cur) { mergedLabs[k] = v; return; }
+        const vTs = (v && v.updatedAt) || 0;
+        const cTs = (cur && cur.updatedAt) || 0;
+        if (vTs > cTs || (vTs === cTs && v && v.done)) mergedLabs[k] = v;
       });
       metaOut.push({ key: 'lab-checks', value: mergedLabs, updatedAt: Date.now() });
     }

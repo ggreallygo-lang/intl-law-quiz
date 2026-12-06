@@ -272,6 +272,11 @@
   // 从首页主线直达某模块精讲：必须先把 S.bank / S.questions 装好，
   // 否则精讲页底部的「练本模块」会因为 S.bank 为空而静默失效
   async function openCourseLesson(courseId, lessonId) {
+    // 与 openBank 一致地清理进行中的考试与范围选择状态，避免残留状态渲染到错误视图
+    if (exam) { saveExamDraft(); stopTimer(exam); exam = null; }
+    S.selectedChapter = null;
+    S.pendingMode = null;
+
     const rawBanks = await DB.listBanks();
     const banks = rawBanks.map(b => DB.normalizeBankMetadata ? DB.normalizeBankMetadata(b) : b);
     const bank = banks.find(b => b.courseId === courseId || b.id === courseId);
@@ -284,15 +289,15 @@
     if (window.CourseUI) await CourseUI.read(bank, lessonId);
   }
 
-  function roadmapNodeState(node) {
+  function roadmapNodeState(node, checks) {
     const readSet = (window.CourseUI && CourseUI.loadReadSet) ? CourseUI.loadReadSet(node.courseId) : new Set();
     const isRead = readSet.has(node.lessonId);
     const meta = window.LearningRoadmap.getModuleMeta(node.courseId, node.lessonId);
     const labs = meta.labs || [];
     let labDone = true;
     if (labs.length) {
-      const checks = (window.CourseUI && CourseUI.loadLabChecks) ? CourseUI.loadLabChecks() : {};
-      labDone = labs.every(l => checks[l.id] && checks[l.id].done);
+      const ck = checks || {};
+      labDone = labs.every(l => ck[l.id] && ck[l.id].done);
     }
     return { isRead: isRead, labDone: labDone, labs: labs, priority: meta.priority, full: isRead && labDone };
   }
@@ -305,17 +310,17 @@
       return;
     }
 
+    // 打卡表只读一次，避免一次渲染做几十次 JSON.parse
+    const labChecks = CourseUI.loadLabChecks() || {};
     const nodes = LearningRoadmap.getAllTrackNodes();
-    const states = nodes.map(n => roadmapNodeState(n));
+    const states = nodes.map(n => roadmapNodeState(n, labChecks));
     const total = nodes.length;
     const readN = states.filter(s => s.isRead).length;
     const labTotal = states.reduce((s, x) => s + x.labs.length, 0);
-    const labN = states.reduce((s, x) => s + x.labs.filter(l => {
-      const checks = CourseUI.loadLabChecks();
-      return checks[l.id] && checks[l.id].done;
-    }).length, 0);
+    const labN = states.reduce((s, x) => s + x.labs.filter(l => labChecks[l.id] && labChecks[l.id].done).length, 0);
     const nextIdx = states.findIndex(s => !s.full);
-    const nextNode = nextIdx >= 0 ? nodes[nextIdx] : nodes[total - 1];
+    const allDone = nextIdx < 0;
+    const nextNode = allDone ? nodes[total - 1] : nodes[nextIdx];
 
     let curStageId = nextNode.stageId;
     try {
@@ -323,14 +328,15 @@
       if (saved && LearningRoadmap.TRACK_STAGES.some(st => st.id === saved)) curStageId = saved;
     } catch (_) {}
 
-    const pct = Math.round(((readN + (labTotal ? labN / labTotal : readN)) / (total + (labTotal ? labTotal : total))) * 100);
+    // 精讲条目与实操条目等权；全通关必须恰好 100%
+    const pct = LearningRoadmap.calcTrackProgress(readN, total, labN, labTotal);
     const stage = LearningRoadmap.TRACK_STAGES.find(st => st.id === curStageId) || LearningRoadmap.TRACK_STAGES[0];
 
     card.innerHTML =
       `<div class="rm-head"><span class="rm-title">🚀 实战主线驾驶舱</span>` +
       `<span class="rm-stat">精讲 ${readN}/${total} · 实操 ${labN}/${labTotal}</span></div>` +
       `<div class="rm-bar"><span style="width:${pct}%"></span></div>` +
-      `<button type="button" class="rm-next-btn" id="rmNextBtn"><span>▶️ 继续下一站：${esc(nextNode.shortTitle)}</span><span>›</span></button>` +
+      `<button type="button" class="rm-next-btn" id="rmNextBtn"><span>${allDone ? '🎉 主线全部通关 · 复盘最后一站：' : '▶️ 继续下一站：'}${esc(nextNode.shortTitle)}</span><span>›</span></button>` +
       `<div class="rm-tabs">` +
       LearningRoadmap.TRACK_STAGES.map(st =>
         `<button type="button" class="rm-tab${st.id === stage.id ? ' on' : ''}" data-stage="${esc(st.id)}">${esc(st.badge)} · ${esc(st.title)}</button>`
@@ -338,7 +344,7 @@
       `</div>` +
       `<div class="rm-nodes">` +
       stage.nodes.map(n => {
-        const st = roadmapNodeState(n);
+        const st = roadmapNodeState(n, labChecks);
         const p = st.priority || 'P1';
         return `<button type="button" class="rm-node${st.full ? ' is-done' : ''}" data-course="${esc(n.courseId)}" data-lesson="${esc(n.lessonId)}">` +
           `<span class="rm-node-top"><span class="rm-node-name">${esc(n.shortTitle)}</span>` +
@@ -656,6 +662,18 @@
     const b = seg.querySelector('button.on');
     return b ? b.dataset.v : 'all';
   }
+  function mixPrioLabel() {
+    const p = mixPrioSel();
+    return p === 'P0' ? '仅 P0' : (p === 'P0P1' ? 'P0+P1' : '');
+  }
+  // 异步竞态保护：并发调用时只有最后一次结果允许写入 DOM
+  let mixHintSeq = 0;
+  // openMixModal 内部的列表重绘器，供 #mixPresetP0 复用（跳过冗余的中间统计）
+  let mixListRenderer = null;
+  function mixCheckedBankIds() {
+    return Array.from($('#mixBanks').querySelectorAll('input:checked')).map(i => i.dataset.id);
+  }
+  const MIX_EMPTY_MSG = '当前筛选条件（题型/优先级）下没有匹配题目';
   function applyMixPrio(qs, bankIdToCourse) {
     const prio = mixPrioSel();
     if (prio === 'all' || !window.LearningRoadmap || !window.CoursesRegistry) return qs;
@@ -693,8 +711,12 @@
 
     const includeSecCb = $('#mixIncludeSecondary');
     if (includeSecCb) includeSecCb.checked = false;
+    // v63：每次打开都把优先级筛选复位到「全部考点」——否则上一次点过
+    // 「一键勾选实战主线 P0」后残留的 P0 会让用户后续勾选自建库时莫名其妙 0 题
+    const prioSeg = $('#mixPrioritySeg');
+    if (prioSeg) prioSeg.querySelectorAll('button').forEach(x => x.classList.toggle('on', x.dataset.v === 'all'));
 
-    const renderMixList = () => {
+    const renderMixList = (skipHint) => {
       const showSec = !!(includeSecCb && includeSecCb.checked);
       $('#mixBanks').innerHTML = banks.map(b => {
         const isPrimary = b.tier === 'primary';
@@ -703,31 +725,39 @@
         return `<label class="ck-row"><input type="checkbox" data-id="${esc(b.id)}" data-course="${esc(b.courseId || '')}" data-tier="${esc(b.tier)}" ${isPrimary ? 'checked' : ''}>` +
           `<span>${esc(b.name)} [${badge}]（${b.count || 0} 题）</span></label>`;
       }).join('') || '<div class="muted" style="padding:8px;font-size:13px">主修课程暂无入库题目，可勾选上方“包含拓展与自建题库”后混刷。</div>';
-      $('#mixBanks').querySelectorAll('input').forEach(i => { i.onchange = updateMixHint; });
-      updateMixHint();
+      $('#mixBanks').querySelectorAll('input').forEach(i => { i.onchange = () => updateMixHint(); });
+      if (!skipHint) updateMixHint();
     };
+    mixListRenderer = renderMixList;
 
-    if (includeSecCb) includeSecCb.onchange = renderMixList;
-    renderMixList();
+    if (includeSecCb) includeSecCb.onchange = () => renderMixList(false);
+    renderMixList(false);
     const savedOrd = localStorage.getItem('ord-mix');
     $('#mixOrderSeg').querySelectorAll('button').forEach(x => x.classList.toggle('on', x.dataset.v === (savedOrd || 'rand')));
     $('#mixModal').classList.remove('hidden');
   }
   async function updateMixHint() {
-    const ids = Array.from($('#mixBanks').querySelectorAll('input:checked')).map(i => i.dataset.id);
+    const seq = ++mixHintSeq;
+    const ids = mixCheckedBankIds();
     const t = mixTypeSel();
     const qs = ids.length ? await mixPickedQuestions(ids) : [];
+    // 被更新的调用取代：直接丢弃，不写 DOM（避免旧结果覆盖新结果）
+    if (seq !== mixHintSeq) return { ids: ids, n: qs.length, stale: true };
     const n = qs.length;
+    const typeLabel = t === 'all' ? '全部题型' : (t === 'choice' ? '选择题' : (t === 'judge' ? '判断题' : '主观题'));
+    const prioLabel = mixPrioLabel();
     $('#mixHint').textContent = ids.length
-      ? `已选 ${ids.length} 个题库 · ${t === 'all' ? '全部题型' : (t === 'choice' ? '选择题' : (t === 'judge' ? '判断题' : '主观题'))} 共 ${n} 题`
+      ? `已选 ${ids.length} 个题库 · ${typeLabel}${prioLabel ? ' · ' + prioLabel : ''} 共 ${n} 题`
       : '至少勾选一个题库';
-    return { ids, n };
+    return { ids: ids, n: n, stale: false };
   }
   async function startMixed() {
-    const { ids, n } = await updateMixHint();
+    const ids = mixCheckedBankIds();
     if (!ids.length) { toast('至少勾选一个题库'); return; }
-    if (!n) { toast('所选题型在这些题库里没有题'); return; }
-    S.pool = await mixPickedQuestions(ids);
+    // 只算一次，彻底消除「先算 hint 再算 pool」之间的状态漂移
+    const pool = await mixPickedQuestions(ids);
+    if (!pool.length) { toast(MIX_EMPTY_MSG); return; }
+    S.pool = pool;
     S.mixed = true;
     const ob = $('#mixOrderSeg').querySelector('button.on');
     $('#mixModal').classList.add('hidden');
@@ -736,11 +766,10 @@
 
   // v39 用户需求：跨库合并保存为新题库（以后不用每次重选）
   async function saveMixedBank() {
-    const { ids, n } = await updateMixHint();
+    const ids = mixCheckedBankIds();
     if (!ids.length) { toast('至少勾选一个题库'); return; }
-    if (!n) { toast('所选题型在这些题库里没有题'); return; }
     const pool = await mixPickedQuestions(ids);
-    if (!pool.length) { toast('没有可保存的题目'); return; }
+    if (!pool.length) { toast(MIX_EMPTY_MSG); return; }
 
     // 按原顺序排列（不打乱）
     const sorted = pool.slice().sort((a, b) => (a.order || 0) - (b.order || 0));
@@ -1304,11 +1333,15 @@
         ? safe(restoreWrongItem(qid), '收回失败')
         : safe(removeWrong(qid), '移除失败');
     });
-    if (wb.view === 'active' && items.length) {
-      const list = items.map(it => it.question);
-      // v63：#wrongExport 是动态渲染出来的，必须在这里绑定，否则点击无反应
+    // v63：#wrongExport 是动态渲染出来的，必须在每次重绘后绑定，否则点击无反应。
+    // 不能依赖 items.length —— 「进行中」为 0 但有「已毕业」错题时按钮照样渲染，
+    // 而 exportWrongBook() 本来就合并导出 进行中 + 已毕业
+    if (wb.view === 'active') {
       const wExp = $('#wrongExport');
       if (wExp) wExp.onclick = () => safe(exportWrongBook(), '导出错题失败');
+    }
+    if (wb.view === 'active' && items.length) {
+      const list = items.map(it => it.question);
       $('#wbPractice').onclick = () => safe(startPractice({ list, title: '错题重练', order: localStorage.getItem('ord-wrong') || 'seq',
         source: { kind: 'wrong', bankId: S.bank.id, type: wb.type, chapter: wb.chapter, scopeIds: list.map(q => q.id) } }), '开始重练失败');
       // 背错题不做 SM2 due 过滤：错题就是要全部过一遍
@@ -3928,14 +3961,16 @@
     pendingDump = null;
   }
   // 恢复/合并后数据整体变了：一律回首页重走，避免停留在已被替换的旧题库视图上
-  async function refreshAfterRestore() {
+  // mode：'merge'（合并恢复，取并集不丢进度）/ 'overwrite'（覆盖恢复，本机旧进度必须清空）
+  async function refreshAfterRestore(mode) {
     S.bank = null; S.questions = []; S.pool = []; S.outline = []; S.mixed = false;
     setBack('home');
     $('#title').textContent = '计算机与 AI 学习空间';
     showView('home');
-    // v63：恢复后把 DB.meta 里的打卡与已读同步回 localStorage（并集，不丢进度）
+    // v63：恢复后同步 meta。覆盖恢复必须走 overwrite 分支——否则未清空的 localStorage
+    // 旧打卡/旧已读会被合并后反写回 IndexedDB，让「覆盖」对进度完全失效
     if (window.CourseUI && CourseUI.syncMetaFromDB) {
-      try { await CourseUI.syncMetaFromDB(); } catch (_) {}
+      try { await CourseUI.syncMetaFromDB({ overwrite: mode === 'overwrite' }); } catch (_) {}
     }
     safe(renderHome(), '刷新列表失败');
   }
@@ -4026,7 +4061,7 @@
       closeRestoreModal();
       toast(`合并完成：新增题库 ${st.banksAdded}、更新 ${st.banksUpdated}、进度合入 ${st.progressMerged + st.progressAdded} 条` +
         (st.duplicateNames ? `；⚠️ ${st.duplicateNames} 个同名题库（两端各自导入过），已都保留` : ''));
-      refreshAfterRestore();
+      await refreshAfterRestore('merge');
     })(), '合并恢复失败');
     $('#rmOverwrite').onclick = () => {
       if (!pendingDump) return;
@@ -4035,7 +4070,7 @@
         await DB.restoreAll(pendingDump);
         closeRestoreModal();
         toast('已按备份覆盖恢复');
-        refreshAfterRestore();
+        await refreshAfterRestore('overwrite');
       })(), '覆盖恢复失败');
     };
     $('#rmCancel').onclick = closeRestoreModal;
@@ -4206,8 +4241,8 @@
     $('#goalModal').onclick = (e) => { if (e.target === $('#goalModal')) $('#goalModal').classList.add('hidden'); };
     const spBtn = $('#sprintBtn');
     if (spBtn) spBtn.onclick = () => safe(startSprint(), '冲刺失败');
-    const wExp = $('#wrongExport');
-    if (wExp) wExp.onclick = () => safe(exportWrongBook(), '导出错题失败');
+    // v63：#wrongExport 不在 bind() 里绑定——它是 renderWrongBook() 动态渲染的，
+    // 启动期 $() 必然拿到 null，属于无效绑定；统一在 renderWrongBook() 内重绘后绑定
     // v31：跨库刷题弹层
     $('#mixEntry').onclick = () => safe(openMixModal(), '打开跨库刷题失败');
     $('#mixTypeSeg').querySelectorAll('button').forEach(b => b.onclick = () => {
@@ -4237,7 +4272,11 @@
     if (mixPreset) {
       mixPreset.onclick = () => {
         const inc = $('#mixIncludeSecondary');
-        if (inc && !inc.checked) { inc.checked = true; if (inc.onchange) inc.onchange(); }
+        // 展开拓展/自建列表时跳过中间那次冗余统计（后面会统一重算一次）
+        if (inc && !inc.checked) {
+          inc.checked = true;
+          if (mixListRenderer) mixListRenderer(true);
+        }
         const want = new Set(['cs-basics-v1', 'ai-eng-v1', 'ai-finance-120-v1']);
         $('#mixBanks').querySelectorAll('input').forEach(i => {
           i.checked = want.has(i.dataset.id) || want.has(i.dataset.course);

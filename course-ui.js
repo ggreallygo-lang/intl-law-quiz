@@ -49,9 +49,14 @@
         if (Array.isArray(arr)) arr.forEach(id => { if (id) out.add(String(id)); });
       } else if (courseId === 'ai-finance-120-v1') {
         // 兼容迁移旧版单数值阅读进度（若用户曾读过旧版，仅迁入不丢失已有记录）
+        // v63：按 courseId 从注册表取课程，不能依赖 activeCourse——否则切到 CS 课时
+        // 会把当前 CS 课程的模块 ID 误迁给财务课
         const legacy = Number(localStorage.getItem('ai-finance-lesson-progress') || 0);
-        if (legacy > 0 && activeCourse && Array.isArray(activeCourse.lessons)) {
-          activeCourse.lessons.slice(0, legacy).forEach(l => out.add(l.id));
+        const finCourse = root.CoursesRegistry && root.CoursesRegistry.byCourseId
+          ? root.CoursesRegistry.byCourseId('ai-finance-120-v1')
+          : null;
+        if (legacy > 0 && finCourse && Array.isArray(finCourse.lessons)) {
+          finCourse.lessons.slice(0, legacy).forEach(l => out.add(l.id));
           saveReadSet(courseId, out);
         }
       }
@@ -64,6 +69,8 @@
       localStorage.setItem(readStorageKey(courseId), JSON.stringify(Array.from(set)));
     } catch (_) {}
     // v63：把全部课程的已读集合镜像写入 IndexedDB meta，跨设备备份不丢进度
+    // 重入期间（collectAllReadSets 正在汇总）绝不写——否则会把空对象 {} 灌进 DB
+    if (collectingReadSets) return;
     try {
       if (root.DB && typeof root.DB.setMeta === 'function') {
         root.DB.setMeta('course-read-sets', collectAllReadSets()).catch(() => {});
@@ -90,7 +97,7 @@
         if (set.size) out[cid] = Array.from(set);
       });
     } catch (_) {}
-    collectingReadSets = false;
+    finally { collectingReadSets = false; }   // 异常路径也必须释放锁，否则后续永久失效
     return out;
   }
 
@@ -112,23 +119,57 @@
     } catch (_) {}
   }
 
-  // 启动或恢复备份后调用：把 DB.meta 里的打卡与已读与本机 localStorage 取并集回写
-  async function syncMetaFromDB() {
-    if (!root.DB || typeof root.DB.getMeta !== 'function') return false;
+  // 清空本机全部内置课程的已读集合与实战打卡（仅覆盖恢复时用）
+  function clearLocalProgress() {
+    try { localStorage.removeItem(LAB_STORAGE_KEY); } catch (_) {}
     try {
-      // 1) 实战打卡（按 updatedAt 取新，已勾优先保留）
+      const courses = root.CoursesRegistry ? root.CoursesRegistry.all() : [];
+      courses.forEach(c => {
+        const cid = c && c.bank && (c.bank.courseId || c.bank.id);
+        if (cid) { try { localStorage.removeItem(readStorageKey(cid)); } catch (_) {} }
+      });
+    } catch (_) {}
+  }
+
+  /**
+   * 启动或恢复备份后调用。
+   *   - 默认（合并恢复 / 启动）：DB.meta 与本机 localStorage 取并集后双写，不丢进度。
+   *   - { overwrite: true }（覆盖恢复）：先清空本机 localStorage，再单向从 DB.meta 回填，
+   *     绝不把本机旧数据反写回 DB——否则「覆盖恢复」对打卡与已读完全失效。
+   */
+  async function syncMetaFromDB(opts) {
+    if (!root.DB || typeof root.DB.getMeta !== 'function') return false;
+    const overwrite = !!(opts && opts.overwrite);
+    try {
       const dbLabs = (await root.DB.getMeta('lab-checks')) || {};
+      const dbReads = (await root.DB.getMeta(READ_SETS_META_KEY)) || {};
+
+      if (overwrite) {
+        clearLocalProgress();
+        // 单向回填：DB → localStorage，不调用 saveLabChecks / saveReadSet（会反写 DB）
+        const labs = (dbLabs && typeof dbLabs === 'object') ? dbLabs : {};
+        try { localStorage.setItem(LAB_STORAGE_KEY, JSON.stringify(labs)); } catch (_) {}
+        Object.keys(dbReads || {}).forEach(cid => {
+          const arr = Array.isArray(dbReads[cid]) ? dbReads[cid] : [];
+          try { localStorage.setItem(readStorageKey(cid), JSON.stringify(arr.map(String))); } catch (_) {}
+        });
+        return true;
+      }
+
+      // 1) 实战打卡（按 updatedAt 取新；时间戳相等时已勾优先）
       const localLabs = loadLabChecks();
       const mergedLabs = Object.assign({}, localLabs);
       Object.keys(dbLabs || {}).forEach(k => {
         const v = dbLabs[k];
         const cur = mergedLabs[k];
-        if (!cur || ((v && v.updatedAt) || 0) >= ((cur && cur.updatedAt) || 0)) mergedLabs[k] = v;
+        if (!cur) { mergedLabs[k] = v; return; }
+        const vTs = (v && v.updatedAt) || 0;
+        const cTs = (cur && cur.updatedAt) || 0;
+        if (vTs > cTs || (vTs === cTs && v && v.done)) mergedLabs[k] = v;
       });
       saveLabChecks(mergedLabs);
 
       // 2) 精讲已读集合（按课程取并集，绝不覆盖丢失）
-      const dbReads = (await root.DB.getMeta(READ_SETS_META_KEY)) || {};
       Object.keys(dbReads || {}).forEach(cid => {
         const arr = Array.isArray(dbReads[cid]) ? dbReads[cid] : [];
         if (!arr.length) return;
