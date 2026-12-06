@@ -1,5 +1,5 @@
-/* 离线引擎 v61：计算机与 AI 学习空间（Course 1 M1-M3 + Course 2 M1-M6）；navigate 网络优先防滞留 */
-const CACHE = 'card-quiz-v61-cs-ai';
+/* 离线引擎 v62：计算机与 AI 学习空间（Course 1 M1-M6 84 题 + Course 2 M1-M6 84 题完结版）；navigate 网络优先防滞留 */
+const CACHE = 'card-quiz-v62-cs-ai';
 const PREFIX = 'card-quiz-';
 const CORE = [
   './',

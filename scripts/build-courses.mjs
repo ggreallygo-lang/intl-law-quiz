@@ -26,7 +26,7 @@ const COURSE_PRESETS = {
       domain: 'cs-ai',
       subtitle: '主修课程 1 · 操作系统、编码格式、HTTP/API、SQL 精度与 Git 容器',
       defaultOrderTs: 2000000,
-      contentRevision: 1,
+      contentRevision: 2,
       semanticRev: 1
     }
   },
