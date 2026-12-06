@@ -305,7 +305,11 @@
   async function renderRoadmapCard() {
     const card = $('#roadmapCard');
     if (!card) return;
-    if (!window.LearningRoadmap || !window.CourseUI || !CourseUI.loadReadSet) {
+    // v63.1.2：守卫必须校验 calcTrackProgress 存在——该函数是 v63.1 才加进
+    // learning-roadmap.js 的。非 SW 场景或 CDN 分层缓存下可能拿到新 app.js + 旧
+    // learning-roadmap.js，直接调用会抛 TypeError；隐藏驾驶舱比显示错误进度更安全
+    if (!window.LearningRoadmap || !window.CourseUI || !CourseUI.loadReadSet ||
+        typeof LearningRoadmap.calcTrackProgress !== 'function') {
       card.classList.add('hidden');
       return;
     }

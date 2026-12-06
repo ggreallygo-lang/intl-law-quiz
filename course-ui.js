@@ -122,12 +122,25 @@
   // 清空本机全部内置课程的已读集合与实战打卡（仅覆盖恢复时用）
   function clearLocalProgress() {
     try { localStorage.removeItem(LAB_STORAGE_KEY); } catch (_) {}
+    // v63.1.2：必须一并清掉旧版单数值阅读进度键。否则覆盖恢复干净备份后，
+    // renderHome → renderRoadmapCard → loadReadSet('ai-finance-120-v1') 因 raw 为 null
+    // 会掉进旧版迁移分支，把残留数值复活成已读模块并 saveReadSet 反写回刚覆盖干净的 DB
+    try { localStorage.removeItem('ai-finance-lesson-progress'); } catch (_) {}
     try {
       const courses = root.CoursesRegistry ? root.CoursesRegistry.all() : [];
       courses.forEach(c => {
         const cid = c && c.bank && (c.bank.courseId || c.bank.id);
         if (cid) { try { localStorage.removeItem(readStorageKey(cid)); } catch (_) {} }
       });
+    } catch (_) {}
+    // 兜底：扫掉所有 course-read-set- 前缀键（含已从注册表移除的旧课程）
+    try {
+      const stale = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.indexOf('course-read-set-') === 0) stale.push(k);
+      }
+      stale.forEach(k => { try { localStorage.removeItem(k); } catch (_) {} });
     } catch (_) {}
   }
 
