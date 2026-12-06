@@ -1082,6 +1082,7 @@
     let curQ = null;
     let qField = null;
     let inFence = false;
+    let fenceIndent = 0;
 
     function ensureMod(title) {
       if (curMod) return curMod;
@@ -1138,8 +1139,17 @@
 
     for (const raw of lines) {
       const t = trim(raw);
+      let activeFenceIndent = inFence ? fenceIndent : -1;
       if (/^\s*(?:```|~~~~)/.test(raw)) {
-        inFence = !inFence;
+        if (!inFence) {
+          fenceIndent = (raw.match(/^ */) || [''])[0].length;
+          activeFenceIndent = fenceIndent;
+          inFence = true;
+        } else {
+          activeFenceIndent = fenceIndent;
+          inFence = false;
+          fenceIndent = 0;
+        }
       }
       if (!inFence) {
         if (/^###\s+每批输出末尾/.test(t) || t.startsWith('【本批自检】')) {
@@ -1200,10 +1210,14 @@
 
       if (inLesson) { lessonLines.push(raw); continue; }
       if (curQ) {
-        if (qField === 'stem') curQ.stemLines.push(raw.replace(/^  /, ''));
-        else if (qField === 'explanation') curQ.explanationLines.push(raw.replace(/^  /, ''));
+        const stripIndent = (rawLine, def) => {
+          const n = activeFenceIndent >= 0 ? activeFenceIndent : def;
+          return n > 0 ? rawLine.replace(new RegExp('^ {0,' + n + '}'), '') : rawLine;
+        };
+        if (qField === 'stem') curQ.stemLines.push(stripIndent(raw, 2));
+        else if (qField === 'explanation') curQ.explanationLines.push(stripIndent(raw, 2));
         else if (qField === 'options' && curQ.options.length > 0) {
-          curQ.options[curQ.options.length - 1].text += '\n' + raw.replace(/^    /, '');
+          curQ.options[curQ.options.length - 1].text += '\n' + stripIndent(raw, 4);
         }
       }
     }

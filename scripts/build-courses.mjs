@@ -81,6 +81,7 @@ export function parseCourseMarkdown(mdText, bankMeta) {
   const lines = cleanedSrc.split('\n');
   const modules = [];
   let inFence = false;
+  let fenceIndent = 0;
   let currentMod = null;
   let section = null; // 'lesson' | 'practice'
   let currentQ = null;
@@ -124,9 +125,18 @@ export function parseCourseMarkdown(mdText, bankMeta) {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const trimmed = line.trim();
+    let activeFenceIndent = inFence ? fenceIndent : -1;
 
     if (/^\s*```/.test(line) || /^\s*~~~~/.test(line)) {
-      inFence = !inFence;
+      if (!inFence) {
+        fenceIndent = (line.match(/^ */) || [''])[0].length;
+        activeFenceIndent = fenceIndent;
+        inFence = true;
+      } else {
+        activeFenceIndent = fenceIndent;
+        inFence = false;
+        fenceIndent = 0;
+      }
     }
 
     if (!inFence) {
@@ -237,10 +247,14 @@ export function parseCourseMarkdown(mdText, bankMeta) {
       if (section === 'lesson') {
         currentMod.lessonLines.push(line);
       } else if (section === 'practice' && currentQ) {
-        if (qField === 'stem') currentQ.stemLines.push(line.replace(/^  /, ''));
-        else if (qField === 'explanation') currentQ.explanationLines.push(line.replace(/^  /, ''));
+        const stripIndent = (rawLine, def) => {
+          const n = activeFenceIndent >= 0 ? activeFenceIndent : def;
+          return n > 0 ? rawLine.replace(new RegExp('^ {0,' + n + '}'), '') : rawLine;
+        };
+        if (qField === 'stem') currentQ.stemLines.push(stripIndent(line, 2));
+        else if (qField === 'explanation') currentQ.explanationLines.push(stripIndent(line, 2));
         else if (qField === 'options' && currentQ.options.length > 0) {
-          currentQ.options[currentQ.options.length - 1].text += '\n' + line.replace(/^    /, '');
+          currentQ.options[currentQ.options.length - 1].text += '\n' + stripIndent(line, 4);
         }
       }
     }

@@ -1,5 +1,8 @@
 /* 受控 Markdown 渲染：仅渲染本地课程正文；链接仅允许官方 http(s) 来源。 */
-(function (root) {
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory();
+  else root.MarkdownLite = factory();
+})(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
   function esc(value) {
     return String(value == null ? '' : value).replace(/&/g, '&amp;').replace(/</g, '&lt;')
@@ -38,7 +41,19 @@
       if (/^\|/.test(line) && i + 1 < lines.length && /^\|\s*:?-+/.test(lines[i + 1].trim())) {
         flushParagraph(); closeList();
         const rows = [];
-        const cells = s => s.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(s => s.trim());
+        const cells = s => {
+          const body = s.trim().replace(/^\|/, '').replace(/\|$/, '');
+          const out = [];
+          let cur = '';
+          for (let k = 0; k < body.length; k++) {
+            const ch = body[k];
+            if (ch === '\\' && body[k + 1] === '|') { cur += '|'; k++; }
+            else if (ch === '|') { out.push(cur.trim()); cur = ''; }
+            else cur += ch;
+          }
+          out.push(cur.trim());
+          return out;
+        };
         const headers = cells(line);
         i += 2;
         while (i < lines.length && /^\|/.test(lines[i].trim())) { rows.push(cells(lines[i])); i++; }
@@ -63,5 +78,5 @@
     flushParagraph(); closeList();
     return html.join('');
   }
-  root.MarkdownLite = { render };
-})(typeof self !== 'undefined' ? self : this);
+  return { render };
+});

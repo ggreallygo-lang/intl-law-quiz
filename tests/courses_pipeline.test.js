@@ -154,4 +154,18 @@ ${longBody}
     assert.ok(badRes.errors.some(e => e.includes('硬编码了选项字母')));
     assert.ok(badRes.errors.some(e => e.includes('[text](url)')));
   });
+
+  it('PC2: MarkdownLite 表格单元格支持转义竖线(\\|) 且 parseCourseMarkdown 保留零缩进代码块内 4 空格缩进', () => {
+    const MarkdownLite = require('../markdown-lite.js');
+    const html = MarkdownLite.render('| A | B |\n| :--- | :--- |\n| `netstat -ano \\| findstr :8080` | ok |');
+    assert.ok(html.includes('<td><code>netstat -ano | findstr :8080</code></td>'), html);
+    assert.ok(!html.includes('findstr :8080`</td><td>ok'), '转义竖线不得拆裂表格列: ' + html);
+
+    const fenceMd = `## 模块 1：CLI\n\n### 精讲正文\n\n` + '正文段落说明文字。'.repeat(25) + `\n\n### 配套练习\n\n#### CS-T-01\n- **题型**：单选\n- **难度**：基础\n- **知识点**：目录树\n- **题干**：结构如下：\n\`\`\`text\nproject/\n└── src/\n    └── utils/\n\`\`\`\n- **选项**：\n  - A. ../utils\n  - B. ./utils\n- **答案**：A\n- **解析**：相对路径。\n`;
+    const built = parseCourseMarkdown(fenceMd, {
+      id: 'cs-basics-v1', courseId: 'cs-basics-v1', version: 'cs-basics-v1',
+      name: 'CS', tier: 'primary', domain: 'cs-ai', contentRevision: 1
+    });
+    assert.ok(built.questions[0].stem.includes('\n    └── utils/\n'), built.questions[0].stem);
+  });
 });
