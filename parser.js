@@ -1069,7 +1069,8 @@
   }
 
   function parseStructuredCourse(src, cleaned) {
-    const lines = src.split(/\r?\n/);
+    const cleanSrc = String(src || '').replace(/\n*```(?:text)?\s*\n【本批自检】[\s\S]*?(?:\n```|$)/g, '');
+    const lines = cleanSrc.split(/\r?\n/);
     let name = '未命名课程题库', nameSet = false;
     const outline = [];
     const questions = [];

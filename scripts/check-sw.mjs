@@ -150,7 +150,7 @@ export function checkSw(rootDir = process.cwd()) {
   };
 }
 
-if (import.meta.url === `file://${process.argv[1].replace(/\\/g, '/')}` || process.argv[1]?.endsWith('check-sw.mjs')) {
+if (process.argv[1] && (import.meta.url === `file://${process.argv[1].replace(/\\/g, '/')}` || process.argv[1].endsWith('check-sw.mjs'))) {
   const args = process.argv.slice(2);
   let rootDir = process.cwd();
   const rootIdx = args.indexOf('--root');

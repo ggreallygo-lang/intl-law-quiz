@@ -295,7 +295,7 @@ export function checkCourse(payload, options = {}) {
   };
 }
 
-if (import.meta.url === `file://${process.argv[1].replace(/\\/g, '/')}` || process.argv[1]?.endsWith('check-course.mjs')) {
+if (process.argv[1] && (import.meta.url === `file://${process.argv[1].replace(/\\/g, '/')}` || process.argv[1].endsWith('check-course.mjs'))) {
   const args = process.argv.slice(2);
   const allowLegacyBias = args.includes('--allow-legacy-bias');
   const requireNonEmpty = args.includes('--require-non-empty');

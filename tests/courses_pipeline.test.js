@@ -7,6 +7,7 @@ import { checkCourse } from '../scripts/check-course.mjs';
 const require = createRequire(import.meta.url);
 const DomainConfig = require('../domain-config.js');
 const Registry = require('../courses-registry.js');
+const DB = require('../db.js');
 
 describe('domain-config.js & 课程编译质检流水线', () => {
   it('DC1: 多学科配置零“国际法”遗留且提示词/词表完整', () => {
@@ -126,10 +127,22 @@ ${longBody}
 - **题干**：Windows 查看端口指令 \`（　　） -ano | findstr :8080\`。
 - **答案**：netstat
 - **解析**：netstat 查看监听端口。
+
+\`\`\`text
+【本批自检】
+- 包含模块与题数：模块 1（7题）
+\`\`\`
 `;
     const built = parseCourseMarkdown(balancedMd, {
-      id: 'cs-basics-v1', name: 'CS', tier: 'primary', domain: 'cs-ai', contentRevision: 1
+      id: 'cs-basics-v1', courseId: 'cs-basics-v1', version: 'cs-basics-v1',
+      name: 'CS', tier: 'primary', domain: 'cs-ai', contentRevision: 1
     });
+    assert.strictEqual(typeof built.version, 'string');
+    assert.ok(built.version.length > 0);
+    const syncPlan = DB.planBuiltinCourseSync({ payload: built, existingBanks: [], existingQuestions: [], now: 1000 });
+    assert.strictEqual(syncPlan.status, 'created');
+    assert.strictEqual(syncPlan.added, 7);
+    assert.ok(!built.questions[built.questions.length - 1].explanation.includes('本批自检'));
     const okRes = checkCourse(built, { requireNonEmpty: true });
     assert.strictEqual(okRes.ok, true, '均衡课程应通过质检: ' + okRes.errors.join('; '));
 
