@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no" />
   <!-- 与 .appbar 底色一致，装成 PWA 后顶部不留色差；切深色时由 app.js 同步 -->
   <meta name="theme-color" content="#fdfbf6" />
-  <title>LEXA · 学习题库</title>
+  <title>LEXA · 计算机与 AI 学习空间</title>
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="icon.svg" />
@@ -18,7 +18,7 @@
   <!-- 顶部栏 -->
   <div class="appbar">
     <button class="back hidden" id="backBtn">‹ 返回</button>
-    <h1><span class="brand-mark">LEXA</span><span class="brand-title" id="title">学习题库</span></h1>
+    <h1><span class="brand-mark">LEXA</span><span class="brand-title" id="title">计算机与 AI 学习空间</span></h1>
     <span class="spacer"></span>
     <button class="iconbtn" id="sfxBtn" title="音效开关">🔊</button>
     <button class="iconbtn" id="themeBtn" title="切换深色">🌓</button>
@@ -60,7 +60,7 @@
     <div id="pasteArea" class="hidden">
       <div class="field">
         <label>题库名称（留空则自动识别文件名/标题）</label>
-        <input type="text" id="pasteName" placeholder="例如：2026 法规考点速记" />
+        <input type="text" id="pasteName" placeholder="例如：计算机网络与 HTTP 重点" />
       </div>
       <div class="field">
         <label>把 OCR 软件（图片转 markdown）导出的 .md / 笔记文本粘贴到这里</label>
@@ -77,7 +77,7 @@
     </label>
     <div id="bankList"></div>
     <!-- v31：跨库刷题入口（多题库混合 / 只做选择题） -->
-    <div class="mix-entry" id="mixEntry">🔀 跨库刷题 · 选几个题库（或全部）· 只做选择题 ›</div>
+    <div class="mix-entry" id="mixEntry">🔀 主修跨库综合练 · 混合多个题库 / 按题型筛选 ›</div>
     <div class="home-tools">
       <button class="btn secondary" id="backupBtn">💾 导出备份</button>
       <button class="btn secondary" id="restoreBtn">📥 恢复备份</button>
@@ -273,13 +273,13 @@
           选智谱则复用上面的 AI Key，按 0.06 元/分钟计费。只在你按麦克风时录音上传，不后台录音。
         </div>
       </div>
-      <div class="field"><label>公开题库恢复</label>
-        <button class="btn secondary" id="recoverBanks">检查并补齐公开题目</button>
-        <div class="muted" style="font-size:12px;margin-top:6px">只补缺题，保留已有题目和个人记录。自动备份属于本站本地存储，请定期导出备份。</div>
+      <div class="field"><label>内置课程管理</label>
+        <button class="btn secondary" id="recoverBanks">恢复已隐藏的内置课程</button>
+        <div class="muted" style="font-size:12px;margin-top:6px">若之前删除或隐藏过系统预置课程，可点此恢复默认课程与补齐缺题；保留已有个人作答进度。</div>
         <div id="recoveryReport" class="hidden recovery-report" role="status"></div>
       </div>
       <!-- v39：选项乱序开关（用户要求可切换：乱序/原序） -->
-      <div class="field"><label>选项乱序（内容在 ABCD 位置间打乱）</label>
+      <div class="field"><label>选项乱序（随机重排选项并重标 A/B/C/D，默认开启）</label>
         <div class="seg" id="optShuffleSeg">
           <button data-v="1">🔀 乱序</button><button data-v="0">📖 原序</button>
         </div>
@@ -330,7 +330,7 @@
     <div class="modal-card plan-card">
       <h3>⏳ 考试计划</h3>
       <div class="field"><label>考试名称</label>
-        <input type="text" id="examName" placeholder="如：00247 国际法" maxlength="40">
+        <input type="text" id="examName" placeholder="如：计算机与 AI 工程测验" maxlength="40">
       </div>
       <div class="field"><label>考试日期</label>
         <input type="date" id="examDate">
@@ -338,7 +338,7 @@
       <button class="btn secondary" id="examSave" style="width:100%">保存考试信息</button>
       <div class="plan-list" id="goalList"></div>
       <div class="field"><label>添加目标</label>
-        <input type="text" id="goalTitle" placeholder="目标，如：名词解释全部背完" maxlength="60">
+        <input type="text" id="goalTitle" placeholder="目标，如：完成计算机基础 6 个模块" maxlength="60">
         <div class="plan-row">
           <input type="date" id="goalDeadline">
           <select id="goalMetric">
@@ -361,6 +361,10 @@
     <div class="modal-card">
       <h3>🔀 跨库刷题</h3>
       <div class="field"><label>选择题库（可多选）</label>
+        <label class="import-opt" style="margin:6px 0 6px">
+          <input type="checkbox" id="mixIncludeSecondary" />
+          <span>同时包含拓展与自建题库（默认仅勾选主修课程）</span>
+        </label>
         <div id="mixBanks" class="chapter-picker" style="max-height:200px;margin-top:4px"></div>
         <button class="btn secondary" id="mixAll" style="width:100%;margin-top:8px">全选 / 全不选</button>
       </div>
@@ -392,13 +396,19 @@
   <div class="toast" id="toast"></div>
 
   <script src="db.js"></script>
-  <script src="ai-finance.js"></script>
+  <script src="rich-text.js"></script>
+  <script src="domain-config.js"></script>
+  <script src="course-cs.js"></script>
+  <script src="course-ai.js"></script>
+  <script src="course-finance.js"></script>
+  <script src="courses-registry.js"></script>
   <script src="markdown-lite.js"></script>
-  <script src="ai-finance-ui.js"></script>
+  <script src="course-ui.js"></script>
   <script src="parser.js"></script>
   <script src="slicer.js"></script>
   <script src="scheduler.js"></script>
   <script src="scoring.js"></script>
+  <script src="exam.js"></script>
   <script src="sfx.js"></script>
   <script src="bgm.js"></script>
   <script src="ai.js"></script>

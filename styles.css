@@ -1344,3 +1344,67 @@ body {
   .ai-lesson-entry span { white-space:normal; }
   .ai-article { padding:17px 14px; }
 }
+
+/* ===== v59：计算机与 AI 学习空间 · 分层首页 / RichText / 勘误提示 / 模拟考预设 ===== */
+.tier-head {
+  display:flex; align-items:center; justify-content:space-between; gap:8px;
+  margin:14px 2px 8px; font-size:13px; font-weight:700; color:var(--primary);
+}
+.tier-head .muted { font-weight:400; font-size:12px; }
+.bank-card.is-primary { border-color:var(--line-primary); }
+.bank-card.is-pending { border-style:dashed; opacity:.92; }
+.bank-card .bank-sub { margin-top:4px; font-size:12.5px; color:var(--muted); line-height:1.45; }
+.tier-pill {
+  display:inline-block; vertical-align:middle; margin-left:6px; padding:1px 7px; border-radius:999px;
+  font-size:11px; font-weight:700; line-height:1.5;
+}
+.tier-pill.primary { background:var(--primary); color:var(--on-primary); }
+.tier-pill.secondary { background:var(--warn-bg); color:var(--warn); }
+.tier-pill.custom { background:var(--primary-soft); color:var(--primary); }
+.tier-pill.pending { background:var(--line-soft); color:var(--muted); }
+
+.secondary-section { margin-top:16px; }
+.secondary-toggle {
+  display:flex; align-items:center; justify-content:space-between; width:100%;
+  padding:11px 14px; border:1px solid var(--line); border-radius:var(--radius);
+  background:var(--surface); color:var(--text); font:inherit; font-size:13.5px; font-weight:700;
+  cursor:pointer; box-shadow:var(--shadow-sm);
+}
+.secondary-toggle span:last-child { color:var(--muted); font-size:12.5px; font-weight:400; }
+.secondary-list { margin-top:10px; }
+
+.rt-code {
+  font-family:ui-monospace,SFMono-Regular,Consolas,monospace;
+  font-size:.88em; padding:1px 5px; border-radius:4px;
+  background:var(--primary-soft); color:var(--primary); overflow-wrap:anywhere;
+}
+.rt-pre {
+  margin:10px 0; padding:11px 13px; border-radius:10px;
+  border:1px solid var(--line); background:var(--bg);
+  font-family:ui-monospace,SFMono-Regular,Consolas,monospace;
+  font-size:12.5px; line-height:1.55; overflow-x:auto; max-width:100%;
+  white-space:pre; text-align:left;
+}
+.rt-pre code { font-family:inherit; background:none; padding:0; color:var(--text); }
+.opt-t { flex:1 1 auto; min-width:0; overflow-wrap:anywhere; }
+
+.revised-notice {
+  margin:0 0 12px; padding:8px 12px; border-radius:10px;
+  background:var(--warn-bg); color:var(--warn);
+  font-size:13px; font-weight:700; line-height:1.45;
+}
+
+.exam-preset-row { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:8px; margin:12px 0; }
+.exam-preset-btn {
+  display:flex; flex-direction:column; align-items:flex-start; gap:3px;
+  padding:10px 10px; border:1px solid var(--line); border-radius:var(--radius);
+  background:var(--surface); color:var(--text); font:inherit; text-align:left; cursor:pointer;
+}
+.exam-preset-btn b { font-size:13.5px; }
+.exam-preset-btn small { font-size:11.5px; color:var(--muted); line-height:1.3; }
+.exam-preset-btn.on { border-color:var(--primary); background:var(--primary-soft); }
+.exam-preset-btn.on b { color:var(--primary); }
+@media (max-width:430px) { .exam-preset-row { grid-template-columns:1fr; } }
+
+.ai-lesson-card.is-read { border-color:var(--line-primary); }
+.ai-lesson-card.ai-lesson-pending { cursor:default; opacity:.9; }

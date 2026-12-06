@@ -1,0 +1,4 @@
+{
+  "//": "仅用于让 Node 把 tests/*.js 当作 ESM 解析。上层源码是 UMD/CJS，不能加 type:module。",
+  "type": "module"
+}

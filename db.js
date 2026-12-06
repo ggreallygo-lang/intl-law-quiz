@@ -154,8 +154,29 @@
   }
 
   // outline 为 parser 输出的 h1~h6 目录树；旧调用 saveBank(name) 仍兼容（outline=null，读时自动推导）
-  async function saveBank(name, outline) {
-    const bank = { id: uid(), name: name, outline: outline ? sanitizeOutline(outline) : null, createdAt: Date.now(), updatedAt: Date.now(), count: 0 };
+  function normalizeBankMetadata(b) {
+    if (!b || typeof b !== 'object') return b;
+    const isFinance = b.id === 'ai-finance-120-v1' || b.courseId === 'ai-finance-120-v1';
+    const isCsAi = b.id === 'cs-basics-v1' || b.id === 'ai-eng-v1' || b.courseId === 'cs-basics-v1' || b.courseId === 'ai-eng-v1';
+    const tier = b.tier || (b.builtin ? (isCsAi ? 'primary' : 'secondary') : 'custom');
+    const domain = b.domain || (isFinance ? 'finance' : (isCsAi ? 'cs-ai' : 'general'));
+    const out = Object.assign({}, b, { tier: tier, domain: domain });
+    if (out.outline) out.outline = sanitizeOutline(out.outline);
+    return out;
+  }
+
+  async function saveBank(name, outline, opts) {
+    opts = opts || {};
+    const bank = normalizeBankMetadata({
+      id: uid(),
+      name: name,
+      outline: outline ? sanitizeOutline(outline) : null,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      count: 0,
+      tier: opts.tier || 'custom',
+      domain: opts.domain || 'general'
+    });
     const s = await tx('banks', 'readwrite');
     await reqP(s.put(bank));
     return bank;
@@ -200,7 +221,8 @@
    * 按导入时间窗口归组的保存。返回 { bank, appended }。
    * appended=true 表示并入了窗口内那个题库，调用方要按需去重题目。
    */
-  async function saveBankGrouped(name, outline, windowMs) {
+  async function saveBankGrouped(name, outline, windowMs, opts) {
+    opts = opts || {};
     const now = Date.now();
     const win = typeof windowMs === 'number' ? windowMs : IMPORT_GROUP_WINDOW;
     const banks = await listBanks();
@@ -217,8 +239,11 @@
         return { bank: b, appended: true };
       }
     }
-    const bank = { id: uid(), name: name, outline: outline ? sanitizeOutline(outline) : null,
-      createdAt: now, updatedAt: now, lastImportAt: now, count: 0 };
+    const bank = normalizeBankMetadata({
+      id: uid(), name: name, outline: outline ? sanitizeOutline(outline) : null,
+      createdAt: now, updatedAt: now, lastImportAt: now, count: 0,
+      tier: opts.tier || 'custom', domain: opts.domain || 'general'
+    });
     const s2 = await tx('banks', 'readwrite');
     await reqP(s2.put(bank));
     return { bank: bank, appended: false };
@@ -246,8 +271,24 @@
   async function deleteBank(id) {
     const db = await open();
     await new Promise((res, rej) => {
-      const t = db.transaction(['banks', 'questions', 'progress', 'sessions'], 'readwrite');
-      t.objectStore('banks').delete(id);
+      const t = db.transaction(['banks', 'questions', 'progress', 'sessions', 'meta'], 'readwrite');
+      const bs = t.objectStore('banks');
+      const ms = t.objectStore('meta');
+      const bReq = bs.get(id);
+      bReq.onsuccess = () => {
+        const b = bReq.result;
+        if (b && b.builtin) {
+          const courseKey = b.courseId || b.id;
+          const mReq = ms.get('dismissed-builtins');
+          mReq.onsuccess = () => {
+            const cur = (mReq.result && mReq.result.value && typeof mReq.result.value === 'object')
+              ? Object.assign({}, mReq.result.value) : {};
+            cur[courseKey] = Date.now();
+            ms.put({ key: 'dismissed-builtins', value: cur, updatedAt: Date.now() });
+          };
+        }
+        bs.delete(id);
+      };
       const qi = t.objectStore('questions').index('bankId');
       const pi = t.objectStore('progress').index('bankId');
       const si = t.objectStore('sessions').index('bankId');
@@ -262,81 +303,243 @@
     });
   }
 
-  // 内置课程只补缺失题目，不覆盖用户编辑、改名、进度或流水。
-  // 课程身份与数据库主键分离：固定 ID 被用户数据占用时自动换 ID，
-  // 后续启动仍按 builtinVersion 找回同一课程，避免重复导入。
-  async function ensureBuiltinCourse(payload) {
+  function builtinKeyOf(q) {
+    return String(q.builtinQuestionId || (/^(?:Q\d+|CS-|AI-|ai-finance-)/.test(String(q.sourceId || '')) ? q.sourceId : '') || q.id);
+  }
+
+  /**
+   * 纯函数：计算单门内置课程的幂等同步 / 增量勘误计划（便于离线单测）。
+   */
+  function planBuiltinCourseSync(opts) {
+    const payload = opts && opts.payload;
     if (!payload || typeof payload.version !== 'string' || !payload.version ||
-        !payload.bank || typeof payload.bank.id !== 'string' || !payload.bank.id ||
-        !Array.isArray(payload.questions) || !payload.questions.length) {
+        !payload.bank || typeof payload.bank.id !== 'string' || !payload.bank.id) {
       throw new Error('内置课程数据格式不正确');
     }
+    const courseKey = payload.bank.courseId || payload.bank.id;
+    const incomingRaw = Array.isArray(payload.questions) ? payload.questions : [];
+    if (!incomingRaw.length) {
+      return { status: 'empty_pending', courseId: courseKey, added: 0, updated: 0, progressReset: 0,
+        questionsToAdd: [], questionsToPut: [], progressToPut: [], bankToSave: null, created: false };
+    }
+    const dismissedMap = (opts && opts.dismissedMap) || {};
+    if (dismissedMap[courseKey]) {
+      return { status: 'dismissed', courseId: courseKey, added: 0, updated: 0, progressReset: 0,
+        questionsToAdd: [], questionsToPut: [], progressToPut: [], bankToSave: null, created: false };
+    }
+
+    const now = (opts && opts.now) || Date.now();
     const version = payload.version;
     const baseId = payload.bank.id;
-    const incoming = payload.questions.map(q => {
+    const incomingRev = Number.isInteger(payload.bank.contentRevision) ? payload.bank.contentRevision : 1;
+    const incoming = incomingRaw.map(q => {
       if (!q || typeof q !== 'object' || !q.id) throw new Error('内置课程题目缺少 ID');
       const copy = Object.assign({}, q);
       copy.builtinQuestionId = String(q.builtinQuestionId || q.sourceId || q.id);
+      copy.semanticRev = Number.isInteger(q.semanticRev) ? q.semanticRev : 1;
       return copy;
     });
     const incomingKeys = new Set(incoming.map(q => q.builtinQuestionId));
     if (incomingKeys.size !== incoming.length) throw new Error('内置课程题目身份重复');
 
-    const db = await open();
-    const t = db.transaction(['banks', 'questions'], 'readwrite');
-    const done = txDone(t);
-    done.catch(() => {});
-    try {
-      const bs = t.objectStore('banks'), qs = t.objectStore('questions');
-      const banks = await reqP(bs.getAll());
-      let bank = banks.find(b => b && b.builtinVersion === version);
-      let created = false;
-      if (!bank) {
-        const base = banks.find(b => b && b.id === baseId);
-        if (base && (base.builtin || base.builtinVersion === version)) {
-          bank = base;
-        } else {
-          bank = Object.assign({}, payload.bank, {
-            id: base ? baseId + '-local-' + uid() : baseId,
-            createdAt: Date.now(), updatedAt: Date.now(), count: 0
-          });
-          created = true;
-        }
-      }
+    const existingBanks = (opts && opts.existingBanks) || [];
+    let bank = existingBanks.find(b => b && (
+      (b.courseId && b.courseId === courseKey) ||
+      b.builtinVersion === version ||
+      (b.id === baseId && (b.builtin || b.courseId === courseKey))
+    ));
+    let created = false;
+    if (!bank) {
+      const base = existingBanks.find(b => b && b.id === baseId);
+      const initTs = payload.bank.defaultOrderTs || now;
+      bank = Object.assign({}, payload.bank, {
+        id: base ? baseId + '-local-' + uid() : baseId,
+        courseId: courseKey,
+        builtin: true,
+        builtinVersion: version,
+        contentRevision: incomingRev,
+        tier: payload.bank.tier || 'secondary',
+        domain: payload.bank.domain || 'cs-ai',
+        createdAt: initTs,
+        updatedAt: initTs,
+        count: 0
+      });
+      created = true;
+    }
 
-      const existing = await reqP(qs.index('bankId').getAll(IDBKeyRange.only(bank.id)));
-      const existingKeys = new Set(existing.map(q =>
-        q.builtinQuestionId || (/^Q\d+$/.test(String(q.sourceId || '')) ? q.sourceId : q.id)
-      ));
-      const usedIds = new Set(await reqP(qs.getAllKeys()));
-      let added = 0;
-      for (const q of incoming) {
-        if (existingKeys.has(q.builtinQuestionId)) continue;
+    const existingQuestions = ((opts && opts.existingQuestions) || []).filter(q => q && q.bankId === bank.id);
+    const existingByKey = new Map();
+    existingQuestions.forEach(q => existingByKey.set(builtinKeyOf(q), q));
+
+    // 快路径幂等跳过：不触发写事务，绝不篡改 updatedAt
+    const allPresent = incoming.every(q => existingByKey.has(q.builtinQuestionId));
+    const hasSemanticBump = incoming.some(q => {
+      const prev = existingByKey.get(q.builtinQuestionId);
+      return prev && q.semanticRev > (prev.semanticRev || 1);
+    });
+    const metaSynced = bank.builtin === true &&
+      bank.courseId === courseKey &&
+      bank.builtinVersion === version &&
+      (bank.contentRevision || 0) >= incomingRev &&
+      bank.tier === (payload.bank.tier || bank.tier) &&
+      bank.domain === (payload.bank.domain || bank.domain) &&
+      bank.count === existingQuestions.length;
+
+    if (!created && allPresent && !hasSemanticBump && metaSynced) {
+      return { status: 'up_to_date', courseId: courseKey, bankId: bank.id, added: 0, updated: 0, progressReset: 0,
+        questionsToAdd: [], questionsToPut: [], progressToPut: [], bankToSave: null, created: false,
+        total: existingQuestions.length };
+    }
+
+    const usedIds = new Set((opts && opts.usedQuestionIds) || existingQuestions.map(q => q.id));
+    const progressMap = (opts && opts.existingProgressMap) || new Map();
+    const questionsToAdd = [];
+    const questionsToPut = [];
+    const progressToPut = [];
+    const needMetaRefresh = (bank.contentRevision || 0) < incomingRev;
+
+    for (const q of incoming) {
+      const prev = existingByKey.get(q.builtinQuestionId);
+      if (!prev) {
         let id = q.id;
         if (usedIds.has(id)) id = uid();
         while (usedIds.has(id)) id = uid();
-        qs.add(Object.assign({}, q, { id: id, bankId: bank.id }));
+        questionsToAdd.push(Object.assign({}, q, { id: id, bankId: bank.id }));
         usedIds.add(id);
-        existingKeys.add(q.builtinQuestionId);
-        added++;
+        existingByKey.set(q.builtinQuestionId, q);
+        continue;
       }
 
-      bank.builtin = true;
-      bank.builtinVersion = version;
-      bank.count = existing.length + added;
-      bank.updatedAt = Date.now();
-      if ((!Array.isArray(bank.outline) || !bank.outline.length) && payload.bank.outline) {
-        bank.outline = sanitizeOutline(payload.bank.outline);
+      const semBump = q.semanticRev > (prev.semanticRev || 1);
+      const chapterMoved = q.chapter !== prev.chapter ||
+        JSON.stringify(q.chapterPath || []) !== JSON.stringify(prev.chapterPath || []);
+      if (semBump || needMetaRefresh || chapterMoved) {
+        const nextQ = Object.assign({}, prev);
+        if (prev.userEdited) {
+          nextQ.chapter = q.chapter;
+          nextQ.chapterPath = q.chapterPath;
+          nextQ.builtinQuestionId = q.builtinQuestionId;
+          nextQ.semanticRev = Math.max(prev.semanticRev || 1, q.semanticRev);
+        } else {
+          Object.assign(nextQ, q, { id: prev.id, bankId: bank.id, createdAt: prev.createdAt });
+          if (semBump || needMetaRefresh) nextQ.updatedAt = now;
+        }
+        questionsToPut.push(nextQ);
+
+        if (semBump && progressMap.has(prev.id)) {
+          const p = progressMap.get(prev.id);
+          if (p) {
+            progressToPut.push(Object.assign({}, p, {
+              reps: 0, interval: 0, dueAt: now,
+              revisedNotice: '题目已勘误修正，请重学确认',
+              updatedAt: now
+            }));
+          }
+        }
       }
-      if (created) bs.add(bank); else bs.put(bank);
+    }
+
+    const totalCount = existingQuestions.length + questionsToAdd.length;
+    const bankToSave = normalizeBankMetadata(Object.assign({}, bank, {
+      builtin: true,
+      courseId: courseKey,
+      builtinVersion: version,
+      contentRevision: incomingRev,
+      tier: payload.bank.tier || bank.tier || 'secondary',
+      domain: payload.bank.domain || bank.domain || 'cs-ai',
+      subtitle: payload.bank.subtitle || bank.subtitle || '',
+      count: totalCount,
+      updatedAt: created
+        ? (payload.bank.defaultOrderTs || now)
+        : (bank.updatedAt || payload.bank.defaultOrderTs || now)
+    }));
+    if (payload.bank.outline && (!Array.isArray(bankToSave.outline) || !bankToSave.outline.length || needMetaRefresh)) {
+      bankToSave.outline = sanitizeOutline(payload.bank.outline);
+    }
+
+    return {
+      status: created ? 'created' : 'updated',
+      courseId: courseKey,
+      bankId: bankToSave.id,
+      added: questionsToAdd.length,
+      updated: questionsToPut.length,
+      progressReset: progressToPut.length,
+      created: created,
+      total: totalCount,
+      questionsToAdd: questionsToAdd,
+      questionsToPut: questionsToPut,
+      progressToPut: progressToPut,
+      bankToSave: bankToSave
+    };
+  }
+
+  /**
+   * 批量同步内置课程（主修 + 折叠拓展课），尊重用户删除墓碑，严格幂等不重排首页顺序。
+   */
+  async function syncBuiltinCourses(courses) {
+    const list = Array.isArray(courses) ? courses : (courses ? [courses] : []);
+    if (!list.length) return [];
+    const db = await open();
+    const t = db.transaction(['banks', 'questions', 'progress', 'meta'], 'readwrite');
+    const done = txDone(t);
+    done.catch(() => {});
+    const results = [];
+    try {
+      const bs = t.objectStore('banks');
+      const qs = t.objectStore('questions');
+      const ps = t.objectStore('progress');
+      const ms = t.objectStore('meta');
+      const allBanks = await reqP(bs.getAll());
+      const allQs = await reqP(qs.getAll());
+      const allProgs = await reqP(ps.getAll());
+      const dismissedRow = await reqP(ms.get('dismissed-builtins'));
+      const dismissedMap = (dismissedRow && dismissedRow.value && typeof dismissedRow.value === 'object') ? dismissedRow.value : {};
+      const usedIds = new Set(allQs.map(q => q && q.id).filter(Boolean));
+      const progMap = new Map();
+      allProgs.forEach(p => { if (p && p.qid) progMap.set(p.qid, p); });
+      const now = Date.now();
+
+      for (const payload of list) {
+        const plan = planBuiltinCourseSync({
+          payload: payload,
+          existingBanks: allBanks,
+          existingQuestions: allQs,
+          existingProgressMap: progMap,
+          dismissedMap: dismissedMap,
+          usedQuestionIds: usedIds,
+          now: now
+        });
+        if (plan.bankToSave) {
+          plan.questionsToAdd.forEach(q => { qs.add(q); usedIds.add(q.id); allQs.push(q); });
+          plan.questionsToPut.forEach(q => qs.put(q));
+          plan.progressToPut.forEach(p => ps.put(p));
+          if (plan.created) { bs.add(plan.bankToSave); allBanks.push(plan.bankToSave); }
+          else bs.put(plan.bankToSave);
+        }
+        results.push({
+          courseId: plan.courseId, bankId: plan.bankId || null,
+          status: plan.status, added: plan.added, updated: plan.updated,
+          progressReset: plan.progressReset, created: plan.created, total: plan.total || 0
+        });
+      }
       await done;
-      return { added: added, existing: incoming.length - added, created: created,
-        bankId: bank.id, total: bank.count };
+      return results;
     } catch (e) {
       try { t.abort(); } catch (_) {}
       await done.catch(() => {});
       throw e;
     }
+  }
+
+  async function ensureBuiltinCourse(payload) {
+    const res = await syncBuiltinCourses([payload]);
+    const r = res[0] || {};
+    return { added: r.added || 0, existing: Math.max(0, (r.total || 0) - (r.added || 0)), created: !!r.created,
+      bankId: r.bankId, total: r.total || 0, status: r.status };
+  }
+
+  async function restoreDismissedBuiltins() {
+    await setMeta('dismissed-builtins', {});
   }
 
   // ---- questions ----
@@ -767,10 +970,10 @@
     const sessions = await reqP((await tx('sessions', 'readonly')).getAll());
     const goals = await reqP((await tx('goals', 'readonly')).getAll());
     const meta = await reqP((await tx('meta', 'readonly')).getAll());
-    // 老库存的 outline 可能仍带 parent 环（sanitizeOutline 是后来才加的），导出前统一再剥一次
-    const cleanBanks = (banks || []).map(b =>
-      (b && b.outline) ? Object.assign({}, b, { outline: sanitizeOutline(b.outline) }) : b);
-    return { app: 'card-quiz', version: 1, exportedAt: Date.now(), banks: cleanBanks, questions: questions,
+    // 老库存的 outline 可能仍带 parent 环（sanitizeOutline 是后来才加的），导出前统一再剥一次并补全标准化元数据
+    const cleanBanks = (banks || []).map(b => normalizeBankMetadata(b));
+    return { app: 'card-quiz', version: 1, backupFormatVersion: 2, exportedAt: Date.now(),
+             banks: cleanBanks, questions: questions,
              progress: progress, sessions: sessions, goals: goals || [], meta: meta || [] };
   }
 
@@ -791,6 +994,7 @@
         }
       }
     }
+    const normBanks = dump.banks.map(normalizeBankMetadata);
     const db = await open();
     const t = db.transaction(['banks', 'questions', 'progress', 'sessions', 'goals', 'meta'], 'readwrite');
     // 事务创建后立即注册完成/失败监听（txDone 已有 onabort）
@@ -799,7 +1003,7 @@
       const bs = t.objectStore('banks'), qs = t.objectStore('questions'), ps = t.objectStore('progress'), ss = t.objectStore('sessions');
       const gs = t.objectStore('goals'), ms = t.objectStore('meta');
       bs.clear(); qs.clear(); ps.clear(); ss.clear(); gs.clear(); ms.clear();
-      dump.banks.forEach(b => bs.put(b));
+      normBanks.forEach(b => bs.put(b));
       dump.questions.forEach(q => qs.put(q));
       (dump.progress || []).forEach(p => ps.put(p));
       (dump.sessions || []).forEach(s => ss.put(s));
@@ -893,10 +1097,11 @@
     const banks = [];
     const localNames = {};
     localBanks.forEach(b => { localNames[b.name] = (localNames[b.name] || 0) + 1; });
-    dump.banks.forEach(b => {
-      const cur = bankById[b.id] || null;
+    dump.banks.forEach(rawB => {
+      const b = normalizeBankMetadata(rawB);
+      const cur = bankById[b.id] ? normalizeBankMetadata(bankById[b.id]) : null;
       const win = pickBankRecord(cur, b);
-      banks.push(Object.assign({}, win, { count: countByBank[b.id] || 0 }));
+      banks.push(normalizeBankMetadata(Object.assign({}, win, { count: countByBank[b.id] || 0 })));
       if (cur) stats.banksUpdated++; else stats.banksAdded++;
       if (!cur && localNames[b.name]) stats.duplicateNames++;   // 两端各自导入过同一文件
     });
@@ -941,6 +1146,16 @@
     const lMock = (L.meta || []).filter(m => m && m.key === 'mockCount')[0] || null;
     const mockVal = Math.max((dMock && +dMock.value) || 0, (lMock && +lMock.value) || 0);
     if (dMock || lMock) metaOut.push({ key: 'mockCount', value: mockVal, updatedAt: Date.now() });
+
+    const dDism = (dump.meta || []).filter(m => m && m.key === 'dismissed-builtins')[0] || null;
+    const lDism = (L.meta || []).filter(m => m && m.key === 'dismissed-builtins')[0] || null;
+    if (dDism || lDism) {
+      const mergedDism = Object.assign({}, (dDism && dDism.value) || {});
+      Object.entries((lDism && lDism.value) || {}).forEach(([k, ts]) => {
+        mergedDism[k] = Math.max(mergedDism[k] || 0, ts || 0);
+      });
+      metaOut.push({ key: 'dismissed-builtins', value: mergedDism, updatedAt: Date.now() });
+    }
 
     return { banks: banks, questions: questions, progress: progress, sessions: sessions,
              goals: gm.goals, meta: metaOut, stats: stats };
@@ -1463,7 +1678,10 @@
     const s = await tx('questions', 'readwrite');
     const cur = await reqP(s.get(q.id));
     if (!cur) return false;
-    const rec = Object.assign({}, cur, q, { id: cur.id, bankId: cur.bankId, order: cur.order });
+    const rec = Object.assign({}, cur, q, {
+      id: cur.id, bankId: cur.bankId, order: cur.order,
+      userEdited: true, updatedAt: Date.now()
+    });
     await reqP(s.put(rec));
     return true;
   }
@@ -1553,7 +1771,7 @@
     snapshot.goals.forEach(g => {
       if (g.bankId != null && !records.banks.has(g.bankId)) throw new Error('目标引用了不存在的题库：' + g.id);
     });
-    snapshot.banks = snapshot.banks.map(b => Object.assign({}, b, { outline: sanitizeOutline(b.outline) }));
+    snapshot.banks = snapshot.banks.map(b => normalizeBankMetadata(b));
     return { snapshot: snapshot, missingStores: missingStores };
   }
 
@@ -1625,11 +1843,15 @@
     const done = txDone(t);
     done.catch(() => {});
     const counts = await Promise.all(stores.map(store => reqP(t.objectStore(store).count())));
+    const dismRow = await reqP(t.objectStore('meta').get('dismissed-builtins')).catch(() => null);
     await done;
-    if (!counts[0] && counts.some(count => count > 0)) {
+    const hasLearningRecords = counts[1] > 0 || counts[2] > 0 || counts[3] > 0 || counts[4] > 0;
+    if (!counts[0] && hasLearningRecords) {
       throw new Error('题库为空但仍有题目或学习记录，已停止自动恢复和备份，请先手动导出保留数据');
     }
+    const hasDismissed = !!(dismRow && dismRow.value && Object.keys(dismRow.value).length > 0);
     if (!counts[0] && !counts[1]) {
+      if (hasDismissed) return { action: 'none' };
       var restored = await restoreFromLocalStorage();
       if (restored) return { action: 'restored', info: getBackupInfo(), missingStores: restored.missingStores };
       return { action: 'none' };
@@ -1647,7 +1869,8 @@
 
   return {
     open, saveBank, saveBankGrouped, pickImportTarget, mergeOutlineInto, IMPORT_GROUP_WINDOW, listBanks, getBank, deleteBank, renameBank, sanitizeOutline,
-    ensureBuiltinCourse, addQuestions, importRecoveredBank, listQuestions, updateQuestion,
+    normalizeBankMetadata, planBuiltinCourseSync, syncBuiltinCourses, restoreDismissedBuiltins,
+    ensureBuiltinCourse, addQuestions, importRecoveredBank, listQuestions, updateQuestion, validateBackup,
     getOutline, deriveOutlineFromQuestions, expandChapterPaths,
     countByChapterPath, applyCounts, chapterKey,
     getProgress, saveProgress, listProgress, bulkUpdateProgress,

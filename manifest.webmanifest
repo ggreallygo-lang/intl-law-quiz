@@ -1,7 +1,7 @@
 {
-  "name": "LEXA · 国际法题库",
-  "short_name": "LEXA 题库",
-  "description": "导入 md/txt 自动生成题库，卡片式背题/刷题/考试，离线可用",
+  "name": "LEXA · 计算机与 AI 学习空间",
+  "short_name": "LEXA 学习",
+  "description": "计算机基础与 AI 工程系统学习及题库演练，离线可用",
   "start_url": ".",
   "scope": ".",
   "display": "standalone",

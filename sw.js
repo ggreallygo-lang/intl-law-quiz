@@ -1,43 +1,48 @@
-/* sw.js — 缓存应用外壳，离线可用 */
-/*
- * v33.2 F07（架构评审）：SW 完整性
- *   1. 核心/装饰资源分级：CORE（页面+全部 JS/CSS）缺一个就拒绝激活——半安装的新版
- *      比旧版更糟（离线时点开就是死链）。DECOR（图标/底图/manifest）失败可容忍。
- *      取代 v5 的「逐个 put 全部容错」——那个方案下 app.js 缺失照样激活。
- *   2. fetch 只缓存 SHELL 白名单内的 GET（v5 注释声称白名单、实际缓存一切同源成功响应）。
- *   3. 离线回退 HTML 只用于导航请求；JS/CSS 等子资源离线时绝不能回退成 index.html
- *      （否则控制台一片 MIME 错误、页面假死）。
- */
-const CACHE = 'card-quiz-v58-ai-finance';   // v57 功能 + AI 财务 8 模块 / 115 题
-                                 // 注意：本 SW 对同源资源是 cache-first，改了 styles.css/app.js
-                                 // 必须同步改这里，否则老用户永远拿到旧样式。
+/* 离线引擎 v59：计算机与 AI 学习空间；index.html 本地核心脚本 100% 对齐，navigate 网络优先防滞留 */
+const CACHE = 'card-quiz-v59-cs-ai';
 const PREFIX = 'card-quiz-';
 const CORE = [
-  './', './index.html', './styles.css',
-  './app.js', './db.js', './ai-finance.js', './ai-finance-ui.js', './markdown-lite.js',
-  './parser.js', './scoring.js', './slicer.js', './scheduler.js', './sfx.js', './bgm.js'
+  './',
+  './index.html',
+  './styles.css',
+  './db.js',
+  './rich-text.js',
+  './domain-config.js',
+  './course-cs.js',
+  './course-ai.js',
+  './course-finance.js',
+  './courses-registry.js',
+  './markdown-lite.js',
+  './course-ui.js',
+  './parser.js',
+  './slicer.js',
+  './scheduler.js',
+  './scoring.js',
+  './exam.js',
+  './sfx.js',
+  './bgm.js',
+  './ai.js',
+  './asr.js',
+  './app.js'
 ];
 const DECOR = ['./manifest.webmanifest', './icon.svg', './bg-light.webp', './bg-dark.webp'];
-const OPTIONAL = ['./ai.js', './asr.js'];
+const OPTIONAL = [];
 const SHELL = CORE.concat(DECOR, OPTIONAL);
 
 self.addEventListener('install', (e) => {
   e.waitUntil((async () => {
     const c = await caches.open(CACHE);
-    // 核心：一个都不能少。任何一个失败 → 抛错让 install 失败，旧版本继续服务
     const failed = [];
     await Promise.all(CORE.map(url =>
       c.add(url).catch(() => { failed.push(url); })
     ));
     if (failed.length) {
-      // 清掉本次已写进去的半截缓存（caches.open 后成功的 add 已落盘），再让 install 失败
       await caches.delete(CACHE).catch(() => {});
       throw new Error('[sw] 核心资源缓存失败，拒绝激活：' + failed.join(','));
     }
-    // 装饰：尽力而为，缺了只影响观感
-    await Promise.all(DECOR.map(url => c.add(url).catch(err => { console.warn('[sw] 装饰资源缓存失败（可容忍）：', url, err); })));
-    // AI 缺失不能阻断基础题库升级；恢复资产只按用户操作读取，不自动缓存题库。
-    await Promise.all(OPTIONAL.map(url => c.add(url).catch(() => {})));
+    await Promise.all(DECOR.map(url => c.add(url).catch(err => {
+      console.warn('[sw] 装饰资源缓存失败（可容忍）：', url, err);
+    })));
     await self.skipWaiting();
   })());
 });
@@ -53,27 +58,28 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;
   const url = new URL(e.request.url);
-  // 只处理同源请求：跨域资源（字体、图片 CDN）缓存了反而容易出问题
   if (url.origin !== self.location.origin) return;
   const inShell = SHELL.some(u => url.pathname === new URL(u, self.location.href).pathname);
 
+  // navigate 走网络优先 + 缓存兜底：在线必取最新版，断网无缝降级本地外壳
   if (e.request.mode === 'navigate') {
-    // 导航请求：缓存优先，离线回退到已缓存的外壳页
     e.respondWith(
-      caches.match(e.request).then(hit => hit || fetch(e.request).catch(() => caches.match('./')))
+      fetch(e.request).then(res => {
+        if (res && res.ok) {
+          const cp = res.clone();
+          caches.open(CACHE).then(c => c.put('./index.html', cp)).catch(() => {});
+        }
+        return res;
+      }).catch(() => caches.match(e.request).then(hit => hit || caches.match('./index.html').then(idx => idx || caches.match('./'))))
     );
     return;
   }
-  if (!inShell) {
-    // 白名单外：直接走网络，不读缓存也不写缓存（防缓存无限增长/意外内容入库）
-    return;
-  }
-  // 白名单子资源：cache-first，未命中时回源并回填
+
   e.respondWith(
     caches.match(e.request).then(hit => hit || fetch(e.request).then(res => {
-      if (res && res.ok && res.type === 'basic') {
-        const copy = res.clone();
-        caches.open(CACHE).then(c => c.put(e.request, copy)).catch(() => {});
+      if (inShell && res.ok) {
+        const cp = res.clone();
+        caches.open(CACHE).then(c => c.put(e.request, cp)).catch(() => {});
       }
       return res;
     }))

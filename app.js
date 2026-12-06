@@ -82,6 +82,22 @@
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;');
   }
+  function rt(s) {
+    return (window.RichText && typeof RichText.render === 'function') ? RichText.render(s) : esc(s);
+  }
+  function rti(s) {
+    return (window.RichText && typeof RichText.renderInline === 'function') ? RichText.renderInline(s) : esc(s);
+  }
+  function isOptShuffleOn() {
+    const v = localStorage.getItem('opt-shuffle');
+    return v === null ? true : v === '1';
+  }
+  function curBankDomain(q) {
+    if (q && q.domain) return q.domain;
+    if (S.bank && S.bank.domain) return S.bank.domain;
+    if ((q && q.bankId === 'ai-finance-120-v1') || (S.bank && S.bank.id === 'ai-finance-120-v1')) return 'finance';
+    return 'cs-ai';
+  }
   function shuffle(a) {
     a = a.slice();
     for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
@@ -124,52 +140,129 @@
     return r.state;
   }
 
-  // ---------- 题库列表（首页） ----------
+  // ---------- 题库列表（首页：主修课程 + 折叠拓展/自定义区） ----------
+  let expandSecondaryOnce = false;
+
+  function renderBankCard(b, groupWin) {
+    const div = document.createElement('div');
+    const isPrimary = b.tier === 'primary';
+    div.className = 'bank-card' + (isPrimary ? ' is-primary' : '');
+    const importedAt = b.lastImportAt || b.createdAt || b.updatedAt;
+    const date = importedAt ? new Date(importedAt).toLocaleDateString() : '内置';
+    const inWindow = b.lastImportAt && (Date.now() - b.lastImportAt <= groupWin);
+    const pill = isPrimary
+      ? '<span class="tier-pill primary">主修</span>'
+      : (b.tier === 'secondary' ? '<span class="tier-pill secondary">拓展</span>' : '<span class="tier-pill custom">自建</span>');
+    div.innerHTML =
+      `<span class="del" data-del="${esc(b.id)}">删除</span><span class="ren" data-ren="${esc(b.id)}">改名</span>` +
+      `<div class="name">${esc(b.name)}${pill}${inWindow ? '<span class="merge-flag">⏳ 可并入</span>' : ''}</div>` +
+      (b.subtitle ? `<div class="bank-sub">${esc(b.subtitle)}</div>` : '') +
+      `<div class="meta">${b.count || 0} 题 · ${b.builtin ? '系统课程' : '导入于 ' + date}</div>`;
+    div.addEventListener('click', (e) => {
+      if (e.target.dataset.del) { e.stopPropagation(); confirmDelete(e.target.dataset.del, b.name); return; }
+      if (e.target.dataset.ren) {
+        e.stopPropagation();
+        const name = prompt('给题库改个名字：', b.name);
+        if (name == null) return;
+        safe((async () => {
+          const nb = await DB.renameBank(b.id, name);
+          if (!nb) { toast('题库不存在了，刷新一下'); return; }
+          toast('已改名：' + nb.name);
+          await renderHome();
+        })(), '改名失败');
+        return;
+      }
+      openBank(b.id);
+    });
+    return div;
+  }
+
+  function renderPendingCourseCard(course) {
+    const div = document.createElement('div');
+    div.className = 'bank-card is-primary is-pending';
+    div.innerHTML =
+      `<div class="name">${esc(course.bank.name)}<span class="tier-pill pending">路线图就绪 · 待导入</span></div>` +
+      (course.bank.subtitle ? `<div class="bank-sub">${esc(course.bank.subtitle)}</div>` : '') +
+      `<div class="meta">${(course.lessons || []).length} 个精讲模块已定义 · 点击预览大纲或导入批次</div>`;
+    div.onclick = () => { if (window.CourseUI) CourseUI.openPendingSyllabus(course); };
+    return div;
+  }
+
   async function renderHome() {
-    const banks = await DB.listBanks();
-    safe(renderHomeStats(), '加载统计失败');   // 统计卡并行加载，不阻塞题库列表
-    safe(renderExamCard(), '加载考试计划失败'); // v27：倒计时/目标卡并行加载
-    refreshResumeBar();                         // v37.3：首页也显示恢复条（跨库/单库）
+    const rawBanks = await DB.listBanks();
+    const banks = rawBanks.map(b => DB.normalizeBankMetadata ? DB.normalizeBankMetadata(b) : b);
+    safe(renderHomeStats(), '加载统计失败');
+    safe(renderExamCard(), '加载考试计划失败');
+    refreshResumeBar();
     safe(renderStudyReport(), '加载学习报告失败');
+
     const list = $('#bankList');
-    if (!banks.length) {
-      list.innerHTML = '<div class="empty">还没有题库</div>' +
-        '<button class="btn" id="restoreFromRepo" style="width:100%;margin-top:12px">📦 从线上仓库恢复题库</button>' +
-        '<div class="muted" style="font-size:12px;margin-top:8px;text-align:center">自动拉取之前部署的题库文件</div>';
-      var repoBtn = document.getElementById('restoreFromRepo');
-      if (repoBtn) repoBtn.onclick = function () { safe(restoreFromRepo(), '恢复失败'); };
-      return;
-    }
     list.innerHTML = '';
     const groupWin = DB.IMPORT_GROUP_WINDOW || 10 * 60 * 1000;
-    for (const b of banks) {
-      const div = document.createElement('div');
-      div.className = 'bank-card';
-      // v53：显示「导入于」而不是「更新于」——做题/改名都会刷新 updatedAt，那个日期一直在变，看不出这题库是哪来的
-      const importedAt = b.lastImportAt || b.createdAt || b.updatedAt;
-      const date = new Date(importedAt).toLocaleDateString();
-      const inWindow = b.lastImportAt && (Date.now() - b.lastImportAt <= groupWin);
-      div.innerHTML =
-        `<span class="del" data-del="${esc(b.id)}">删除</span><span class="ren" data-ren="${esc(b.id)}">改名</span>` +
-        `<div class="name">${esc(b.name)}${inWindow ? '<span class="merge-flag">⏳ 可并入</span>' : ''}</div>` +
-        `<div class="meta">${b.count || 0} 题 · 导入于 ${date}</div>`;
-      div.addEventListener('click', (e) => {
-        if (e.target.dataset.del) { e.stopPropagation(); confirmDelete(e.target.dataset.del, b.name); return; }
-        if (e.target.dataset.ren) {          // v30：题库改名（只动名字，题目/进度不动）
-          e.stopPropagation();
-          const name = prompt('给题库改个名字：', b.name);
-          if (name == null) return;
-          safe((async () => {
-            const nb = await DB.renameBank(b.id, name);
-            if (!nb) { toast('题库不存在了，刷新一下'); return; }
-            toast('已改名：' + nb.name);
-            await renderHome();
-          })(), '改名失败');
-          return;
-        }
-        openBank(b.id);
+
+    // 区分主修与拓展/自定义题库
+    const primaryBanks = banks.filter(b => b.tier === 'primary');
+    const secondaryBanks = banks.filter(b => b.tier !== 'primary');
+
+    // 检查主修路线图中哪些暂未有题目入库（显示路线图引导卡片，不在 IDB 留空壳）
+    let dismissedMap = {};
+    try { dismissedMap = (await DB.getMeta('dismissed-builtins')) || {}; } catch (_) {}
+    const presentCourseIds = new Set(primaryBanks.map(b => b.courseId || b.id));
+    const pendingPrimary = (window.CoursesRegistry ? CoursesRegistry.primary() : [])
+      .filter(c => {
+        const cid = c.bank.courseId || c.bank.id;
+        return !presentCourseIds.has(cid) && !dismissedMap[cid];
       });
-      list.appendChild(div);
+
+    // 1. 顶部：主修核心课区
+    const priHead = document.createElement('div');
+    priHead.className = 'tier-head';
+    priHead.innerHTML = '<span>🎓 主修系统课</span><span class="muted">计算机基础 + AI 工程主线</span>';
+    list.appendChild(priHead);
+
+    if (!primaryBanks.length && !pendingPrimary.length) {
+      const emptyPri = document.createElement('div');
+      emptyPri.className = 'empty';
+      emptyPri.innerHTML = '主修课程已被隐藏<br><span class="muted">可在下方恢复内置课程，或直接导入 Markdown 题库</span>';
+      list.appendChild(emptyPri);
+    } else {
+      primaryBanks.forEach(b => list.appendChild(renderBankCard(b, groupWin)));
+      pendingPrimary.forEach(c => list.appendChild(renderPendingCourseCard(c)));
+    }
+
+    // 2. 下方：折叠的拓展与自建题库区（如 AI 财务实战 / 自定义导入）
+    if (secondaryBanks.length) {
+      if (expandSecondaryOnce) {
+        try { localStorage.setItem('secondary-expanded', '1'); } catch (_) {}
+        expandSecondaryOnce = false;
+      }
+      let isOpen = false;
+      try { isOpen = localStorage.getItem('secondary-expanded') === '1'; } catch (_) {}
+
+      const wrap = document.createElement('div');
+      wrap.className = 'secondary-section';
+      const toggleBtn = document.createElement('button');
+      toggleBtn.type = 'button';
+      toggleBtn.id = 'secToggle';
+      toggleBtn.className = 'secondary-toggle';
+      const syncBtnLabel = () => {
+        toggleBtn.innerHTML = `<span>📦 拓展与自定义题库（${secondaryBanks.length}）</span><span>${isOpen ? '▾ 收起' : '▸ 展开'}</span>`;
+      };
+      syncBtnLabel();
+
+      const secBody = document.createElement('div');
+      secBody.className = 'secondary-list' + (isOpen ? '' : ' hidden');
+      secondaryBanks.forEach(b => secBody.appendChild(renderBankCard(b, groupWin)));
+
+      toggleBtn.onclick = () => {
+        isOpen = !isOpen;
+        secBody.classList.toggle('hidden', !isOpen);
+        syncBtnLabel();
+        try { localStorage.setItem('secondary-expanded', isOpen ? '1' : '0'); } catch (_) {}
+      };
+      wrap.appendChild(toggleBtn);
+      wrap.appendChild(secBody);
+      list.appendChild(wrap);
     }
   }
 
@@ -180,32 +273,62 @@
     const n = parseInt(localStorage.getItem(GOAL_KEY) || '50', 10);
     return (n > 0 && n <= 1000) ? n : 50;
   }
-  // 首页顶部卡：累计 + 今日目标进度条
+  function statsIncludeSecondary() {
+    try { return localStorage.getItem('stats-include-secondary') === '1'; } catch (_) { return false; }
+  }
+  async function loadScopedStats() {
+    const [rawSess, rawProgs, rawBanks, mockCount] = await Promise.all([
+      DB.listSessions(), DB.listProgress(), DB.listBanks(), DB.getMeta('mockCount')
+    ]);
+    const banks = (rawBanks || []).map(b => DB.normalizeBankMetadata ? DB.normalizeBankMetadata(b) : b);
+    const primaryIds = new Set(banks.filter(b => b.tier === 'primary').map(b => b.id));
+    const includeSec = statsIncludeSecondary();
+    const allSess = rawSess || [];
+    const hasSecondarySess = allSess.some(s => s && !s.voided && !primaryIds.has(s.bankId));
+    const sessions = includeSec ? allSess : allSess.filter(s => s && primaryIds.has(s.bankId));
+    const progs = includeSec ? (rawProgs || []) : (rawProgs || []).filter(p => p && primaryIds.has(p.bankId));
+    const bankSizes = {};
+    banks.forEach(b => { if (includeSec || b.tier === 'primary') bankSizes[b.id] = b.count || 0; });
+    return { sessions, progs, bankSizes, mockCount: +mockCount || 0, includeSec, hasSecondarySess };
+  }
+
+  // 首页顶部卡：累计 + 今日目标进度条（默认按主修课统计，含拓展需切换）
   async function renderHomeStats() {
     const box = $('#homeStats'); if (!box) return;
-    const sess = (await DB.listSessions()) || [];
+    const scoped = await loadScopedStats();
+    const sess = scoped.sessions;
     const t = DB.aggTotals(sess);
-    const streakInfo = DB.streakForgiving ? DB.streakForgiving(sess) : { days: DB.streakDays(sess), frozen: 0 };   // v32 A5：宽恕口径
+    const streakInfo = DB.streakForgiving ? DB.streakForgiving(sess) : { days: DB.streakDays(sess), frozen: 0 };
     const h = Math.floor(t.ms / 3600000);
     const m = Math.round((t.ms % 3600000) / 60000);
     const dur = h > 0 ? `${h} 小时 ${m} 分` : (m > 0 ? `${m} 分钟` : `${Math.round(t.ms / 1000)} 秒`);
     const today = (DB.dailyCounts(sess, 1)[0] || {}).count || 0;
     const goal = getDailyGoal();
-    const pct = Math.min(100, Math.round(today / goal * 100));
-    // v32 A5：近 14 天热图（Anki Heatmap 同款心理——打卡轨迹可见，损失规避防断签）
+    const pct = goal > 0 ? Math.min(100, Math.round(today / goal * 100)) : 0;
     const heat = DB.dailyCounts(sess, 14).map(d =>
       `<span class="hh hh${d.count ? Math.min(3, Math.ceil(d.count / 15)) : 0}" title="${d.key || d.day || ''}：${d.count || 0} 题"></span>`).join('');
+    const scopeChip = scoped.hasSecondarySess
+      ? `<button type="button" class="linkbtn" id="toggleStatsScope" style="font-size:12px;margin-left:8px">${scoped.includeSec ? '口径：主修+拓展（点击切仅主修）' : '口径：仅主修课（点击含拓展）'}</button>`
+      : '';
     box.innerHTML =
       `<div class="hs-main">📊 累计做题 <b>${t.count}</b> 题 · 累计 ${dur} · 连续打卡 <b>${streakInfo.days}</b> 天` +
       (streakInfo.frozen ? `<span class="muted" style="font-size:12px">（含 ${streakInfo.frozen} 次冻结）</span>` : '') + `</div>` +
-      `<div class="hs-heat">${heat}<span class="hh-lab">近14天</span></div>` +
+      `<div class="hs-heat">${heat}<span class="hh-lab">近14天</span>${scopeChip}</div>` +
       `<div class="hs-today" id="todayRow" title="点此修改每日目标">` +
       `今日 <b>${today}</b> / ${goal} 题` +
       `<span class="hs-goal-bar"><span style="width:${pct}%"></span></span>` +
       (today >= goal && goal > 0 ? '<span>🎉</span>' : '') +
       `</div>` +
-      (t.count ? '' : `<div class="hs-hint">做一次题就开始计数（刷题 / 背题 / 考试都算）</div>`);
+      (t.count ? '' : `<div class="hs-hint">${scoped.hasSecondarySess && !scoped.includeSec ? '当前仅统计主修课进度（拓展课练题不混入主修看板）' : '做一次题就开始计数（刷题 / 背题 / 考试都算）'}</div>`);
     box.classList.remove('hidden');
+    const tog = $('#toggleStatsScope');
+    if (tog) tog.onclick = (e) => {
+      e.stopPropagation();
+      try { localStorage.setItem('stats-include-secondary', scoped.includeSec ? '0' : '1'); } catch (_) {}
+      safe(renderHomeStats(), '切换统计口径失败');
+      safe(renderStudyReport(), '刷新周报失败');
+      safe(renderExamCard(), '刷新目标失败');
+    };
   }
 
   // ---------- v27：考试倒计时 + 多目标计划（db.js goals/meta 表的 UI 层） ----------
@@ -223,10 +346,8 @@
   function shorten(s, n) { s = String(s || ''); return s.length > n ? s.slice(0, n) + '…' : s; }
   // 目标进度数据快照：全量流水 + 全量进度 + 各库题数 + 模拟计数
   async function goalDataSnapshot() {
-    const arr = await Promise.all([DB.listSessions(), DB.listProgress(), DB.listBanks(), DB.getMeta('mockCount')]);
-    const bankSizes = {};
-    (arr[2] || []).forEach(b => { bankSizes[b.id] = b.count || 0; });
-    return { sessions: arr[0] || [], progs: arr[1] || [], bankSizes: bankSizes, mockCount: +arr[3] || 0 };
+    const scoped = await loadScopedStats();
+    return { sessions: scoped.sessions, progs: scoped.progs, bankSizes: scoped.bankSizes, mockCount: scoped.mockCount };
   }
   // 首页倒计时卡：考试信息 + 目标进度（还差多少 / 剩几天 / 每天多少）
   async function renderExamCard() {
@@ -261,7 +382,7 @@
       const pr = DB.goalProgress(g, data);
       const left = DB.daysBetween(todayStr(), g.deadline);
       const done = pr.done >= pr.target;
-      const pct = Math.min(100, Math.round(pr.done / pr.target * 100));
+      const pct = pr.target > 0 ? Math.min(100, Math.round(pr.done / pr.target * 100)) : 0;
       const remain = Math.max(0, pr.target - pr.done);
       const perDay = (!done && left > 0 && g.metric !== 'manual') ? Math.ceil(remain / left) : null;
       perDays.push({ g: g, perDay: perDay });
@@ -321,13 +442,14 @@
 
   // ---------- v34.3：题库清洗规则（写给外部 AI 的导入规范，设置里可导出） ----------
   // 容错口径：文档强调「推荐写法+自动容错」，不是要求一字不差（用户明确要求）
-  const CLEAN_RULES_MD = "# LEXA 题库导入规范（清洗规则·容错版 v2）\n\n> 写给 AI 或人工：把脏资料（Word/PDF/网页/笔记）整理成 LEXA 刷题 App 可导入的 Markdown。\n> **先说结论：App 的解析器有五层自动清洗和容错，以下都是「推荐写法」而非硬性要求——\n> 大方向对了就能导入，细节 App 会自动兜底。** 只有第三节的两条是硬性的。\n\n## 一、App 会自动容错的事（你不用操心）\n\n1. **水印/推广自动删**：公众号、微信号、扫码关注、更多资料、免费领取、QQ群等\n   整行自动剥离；标题尾部括号里的水印片段自动剪掉。\n2. **页眉页脚自动删**：「国际法试题 第1页(共5页)」这类短行。\n3. **考卷套话自动删**：「绝密★启用前」「注意事项：」等。\n4. **行内选项自动拆**：「A.北京 B.上海 C.广州 答案B」挤在一行也能识别。\n5. **卷尾答案自动回填**：试卷末尾集中答案区（「1.B 2.AC 3.对」）按题号自动配对。\n6. **格式随意**：CRLF/LF 换行、全角半角标点、题号 1. / 1、/ 1． / 一、 / １. 都行\n   （全角数字和字母自动归一）；选项键大小写随意（自动转大写并校验连续性）。\n7. **缺答案不丢题**：没识别到答案的题保留并标「⚠️ 没识别到答案」，可在 App 内\n   点 ✏️ 补上——所以**宁缺答案也不要编造答案**。\n8. **多级章节自动建树**：## ### #### 任意层级，背题卡自动带章节路径。\n9. **话术问答体直接导入（v2 新增）**：「1. 旅客：在哪里打车？/ 回答：您好……」\n   这种带编号的问答，**原样粘贴即可**，「回答：」自动识别为答案行。\n10. **无编号问答自动切题（v2 新增）**：整篇没有题号、只有「旅客：…/回答：…」\n    或「问：…/答：…」「Q:/A:」的访谈/话术原稿，App 自动按问答对切题加编号。\n\n## 二、推荐写法（六种题型，照抄结构即可）\n\n### 单选题 / 多选题（自动识别）\n1. 题干文字\n   A. 选项一\n   B. 选项二\n   C. 选项三\n   D. 选项四\n   答案：A\n\n（多选写「答案：ABC」；选项分行或挤一行都行。）\n\n### 判断题\n1. 题干陈述句\n   答案：对\n\n（对/错、正确/错误、√/×、T/F 都认。）\n\n### 填空题\n1. 《联合国宪章》第2条规定了（　）项原则。\n   答案：7\n\n（或直接写「……规定了（7）项原则。」；含「共N分/本大题/每小题/答题卡」的\n括号是试卷套话，自动忽略。）\n\n### 名词解释（翻卡：正面术语/背面定义）\n1. 领海：国家主权及于其陆地领土及内水以外邻接的领海……\n\n### 简答题 / 论述 / 背书问答（自评卡：先想后翻，背话术最合适）\n1. 旅客：我在这里打车，车会上来接我吗？\n   答案：您好，您可以联系司机确认……（完整话术，可多行多段）\n\n（「回答：」「答：」都行；分支情况用【】标记写进答案，如\n【如遇旅客不清楚航班】您好，……）\n\n## 三、仅有的两条硬性要求\n\n1. **纯文本 Markdown、UTF-8 编码**（Word 另存 .txt/.md 或直接粘贴文本；\n   App 不解析图片、表格、公式——转成文字描述或删除）。\n2. **题与题之间要有可切分的边界**：编号 / 问答对（旅客：/问：/Q:）二者必有其一。\n   既没编号又不是问答体的无结构大段文字，会被当成名词解释或忽略——这是唯一\n   会丢内容的坑（保底办法：给每题加个 1. 2. 3. 编号即可）。\n\n## 四、清洗源头时建议顺手做的（不做 App 也会兜）\n\n- 删掉图片/表格/公式。\n- 修正明显 OCR 乱码（同音字、断行断字）。\n- 段落按题目断行，别整篇连一行。\n\n## 五、交付自检（30 秒）\n\n- 导入后 App 首页题数 ≈ 你整理的题数（差几道去查边界缺失）。\n- 点开题库没有大片「⚠️ 没识别到答案」。\n- 目录树层级符合预期。\n\n（本规范由 LEXA App 导出生成，与当前版本解析引擎一致；解析器持续增强容错，\n新格式建议先小样试导。）\n";
+  const CLEAN_RULES_MD = "# LEXA 题库导入规范（结构化课程与容错版 v3）\n\n> 写给 AI 或人工：把学习资料、笔记或批次 Markdown 整理为 LEXA 可直接导入的题库。\n\n## 一、推荐写法 A：结构化课程格式（支持多行代码块、精确知识点与直接入库）\n\n```markdown\n## 模块 1：操作系统与命令行（CLI）\n\n### 配套练习\n\n#### CS-M1-01\n- **题型**：单选\n- **难度**：基础\n- **知识点**：相对路径\n- **题干**：检查以下 `docker-compose.yml` 配置片段：\n```yaml\nservices:\n  api:\n    ports:\n      - \"8080:80\"\n```\n若宿主端口被占用，查看端口占用的命令是？\n- **选项**：\n  - A. netstat -ano\n  - B. ls -la\n- **答案**：A\n- **解析**：用 `netstat -ano` 查出监听 `:8080` 的进程 PID。\n```\n\n## 二、推荐写法 B：通用题库格式（单选题/多选题/判断题/填空题）\n\n### 单选 / 多选题\n1. 当遇到 `HTTP 429` 限流报错时，工程上最标准的处理方式是？\n   A. 立刻去掉鉴权头重试\n   B. 采用指数退避加抖动重试\n   C. 把请求体改用 GET 发送\n   答案：B\n\n### 判断题\n1. `0.1 + 0.2 === 0.3` 在二进制浮点数计算下永远成立。\n   答案：错\n\n### 填空题（支持 `|` 分隔多个等价答案）\n1. SQL 中判断某列是否为空必须写 `COL （　　）`，不能用等号。\n   答案：IS NULL|is null\n\n## 三、解析器自动保护与注意事项\n\n1. **围栏代码块保护**：放在 ```` ``` ```` 内的 YAML `- `、Python `#` 注释与多行代码都不会破坏切题。\n2. **编码格式**：请使用纯文本 Markdown、UTF-8 编码。\n";
 
 
   // ---------- v40：学习报告（首页周报卡） ----------
   async function renderStudyReport() {
     const box = $('#studyReport'); if (!box) return;
-    const sess = (await DB.listSessions()) || [];
+    const scoped = await loadScopedStats();
+    const sess = scoped.sessions;
     if (!sess.length) { box.classList.add('hidden'); return; }
     const now = Date.now(), WEEK = 7 * 86400000;
     const tw_sess = sess.filter(x => x && !x.voided && x.ts > now - WEEK);
@@ -384,68 +506,44 @@
   }
 
 
-  // ---------- 公开题库恢复：来源明确、只补缺题 ----------
-  var _repoRestoring = false;
-  async function restoreFromRepo() {
-    if (_repoRestoring) { toast('正在恢复中…'); return; }
+  // ---------- 内置课程管理（清除删除墓碑并重新同步系统课程） ----------
+  let _repoRestoring = false;
+  async function restoreBuiltins() {
+    if (_repoRestoring) { toast('正在同步中…'); return; }
     _repoRestoring = true;
-    const buttons = [$('#restoreFromRepo'), $('#recoverBanks')].filter(Boolean);
-    buttons.forEach(b => { b.disabled = true; });
+    const btn = $('#recoverBanks');
+    if (btn) btn.disabled = true;
     const report = $('#recoveryReport');
-    report.textContent = '正在读取已核实的公开题库…';
-    report.classList.remove('hidden');
+    if (report) {
+      report.textContent = '正在恢复已隐藏的内置课程并检查更新…';
+      report.classList.remove('hidden');
+    }
     try {
-      const response = await fetch('./recovery-data.json', { cache: 'no-store' });
-      if (!response.ok) throw new Error('recovery-data.json：HTTP ' + response.status);
-      const data = await response.json();
-      if (data.version !== 1 || !Array.isArray(data.sources) || !data.sources.length) throw new Error('recovery-data.json：来源清单格式错误');
-      let total = 0, failures = 0;
-      const excluded = data.diagnostics || [];
-      const lines = excluded.map(d => d.sourceId + '：未自动恢复（预计 ' + d.sourceQuestionCount + ' 题），' + d.reason + '；' +
-        (d.issues || []).map(i => '第 ' + i.questionNumber + ' 题：' + i.reason).join('；'));
-      let processed = 0;
-      for (const source of data.sources) {
-        try {
-          if (!source.sourceId || !Array.isArray(source.questions) || source.questions.length !== source.expectedCount) throw new Error('来源题量不一致');
-          for (const q of source.questions) {
-            if (!TYPE_LABEL[q.type] || !(q.stem || q.term) || !Scoring.hasAnswer(q)) throw new Error('条目 ' + (q.sourceQuestionId || '?') + ' 题型、题干或答案不完整');
-            if (q.type === 'single' || q.type === 'multiple') {
-              const keys = Scoring.answerKeys(q);
-              if (!Array.isArray(q.options) || !keys.length || keys.some(k => !q.options.some(o => o.key === k))) throw new Error('条目 ' + q.sourceQuestionId + ' 选项或答案无效');
-            }
-          }
-          const result = await DB.importRecoveredBank(source.sourceId, source.name, source.outline, source.questions);
-          total += result.added;
-          lines.push(source.sourceId + '：预计 ' + source.expectedCount + '，新增 ' + result.added + '，已存在 ' + result.skipped + '，失败 0');
-          if (result.diagnostics) lines.push(...result.diagnostics);
-        } catch (e) {
-          failures++;
-          lines.push((source.sourceId || '未知来源') + '：失败，' + e.message + '；可重试');
-        }
-        report.textContent = lines.join('\n') + '\n处理进度 ' + (++processed) + '/' + data.sources.length;
-      }
-      const snapshot = await DB.dumpAll();
-      const questionsById = new Map(snapshot.questions.map(q => [q.id, q]));
-      for (const store of ['progress', 'sessions']) {
-        const unlinked = snapshot[store].filter(r => !questionsById.has(r.qid) || (r.bankId && questionsById.get(r.qid).bankId !== r.bankId));
-        if (unlinked.length) lines.push('保留 ' + unlinked.length + ' 条无法自动关联的旧' + (store === 'progress' ? '学习进度' : '作答流水') + '（题目 ID：' + [...new Set(unlinked.map(r => r.qid))].join('、') + '）。未重新分配到其他题目，请导出备份保留记录。');
-      }
-      report.textContent = (failures || excluded.length ? '部分来源未恢复。' : '公开题库核对完成。') + '新增 ' + total + ' 题。\n' + lines.join('\n') + '\n只恢复公开题目，不包含个人学习进度；旧记录已保留。';
-      toast(failures || excluded.length ? '已新增 ' + total + ' 题，未恢复来源详见设置' : '已补回 ' + total + ' 题');
+      await DB.restoreDismissedBuiltins();
+      const res = window.CourseUI ? await CourseUI.install() : [];
+      const synced = res.filter(r => r.status === 'created' || r.status === 'updated');
+      const pending = res.filter(r => r.status === 'empty_pending');
+      const lines = res.map(r => {
+        if (r.status === 'empty_pending') return `${r.courseId}：路线图已就绪（待导入题目批次）`;
+        if (r.status === 'up_to_date') return `${r.courseId}：已是最新（${r.total} 题）`;
+        return `${r.courseId}：${r.created ? '已恢复' : '已补齐'} ${r.added} 题（共 ${r.total} 题）`;
+      });
+      if (report) report.textContent = lines.length ? lines.join('\n') : '未发现可同步的内置课程。';
+      toast(synced.length ? '已恢复内置课程' : (pending.length ? '内置路线图已全部显示' : '内置课程已是最新'));
       await renderHome();
     } catch (e) {
-      report.textContent = '恢复失败：' + e.message + '。请检查网络或恢复资产后重试。已有题库保持不变。';
-      reportErr('恢复失败', e);
+      if (report) report.textContent = '恢复失败：' + e.message;
+      reportErr('恢复内置课程失败', e);
     } finally {
       _repoRestoring = false;
-      buttons.forEach(b => { b.disabled = false; });
+      if (btn) btn.disabled = false;
     }
   }
 
-  // ---------- v31：跨库刷题（多题库混合 + 题型筛选） ----------
+  // ---------- v31：跨库刷题（默认仅勾选主修课，拓展/自建需显式勾选） ----------
   const MIX_TYPE_SETS = { choice: ['single', 'multiple'], judge: ['judge'], essay: ['essay', 'term', 'fill'] };
-  function openHomeView() {                   // 跨库刷题结束回首页（没有具体题库可回）
-    $('#title').textContent = '学习题库';
+  function openHomeView() {
+    $('#title').textContent = '计算机与 AI 学习空间';
     showView('home');
     safe(renderHome(), '刷新列表失败');
   }
@@ -454,15 +552,30 @@
     return b ? b.dataset.v : 'all';
   }
   async function openMixModal() {
-    const banks = await DB.listBanks();
-    if (!banks.length) { toast('先导入至少一个题库'); return; }
-    $('#mixBanks').innerHTML = banks.map(b =>
-      `<label class="ck-row"><input type="checkbox" data-id="${esc(b.id)}" checked>` +
-      `<span>${esc(b.name)}（${b.count || 0} 题）</span></label>`).join('');
-    $('#mixBanks').querySelectorAll('input').forEach(i => i.onchange = updateMixHint);
-    const savedOrd = localStorage.getItem('ord-mix');   // v36：恢复上次顺序选择
+    const rawBanks = await DB.listBanks();
+    const banks = rawBanks.map(b => DB.normalizeBankMetadata ? DB.normalizeBankMetadata(b) : b);
+    if (!banks.length) { toast('暂无已入库题目（请先导入或等待课程批次入库）'); return; }
+
+    const includeSecCb = $('#mixIncludeSecondary');
+    if (includeSecCb) includeSecCb.checked = false;
+
+    const renderMixList = () => {
+      const showSec = !!(includeSecCb && includeSecCb.checked);
+      $('#mixBanks').innerHTML = banks.map(b => {
+        const isPrimary = b.tier === 'primary';
+        if (!isPrimary && !showSec) return '';
+        const badge = isPrimary ? '主修' : (b.tier === 'secondary' ? '拓展' : '自建');
+        return `<label class="ck-row"><input type="checkbox" data-id="${esc(b.id)}" data-tier="${esc(b.tier)}" ${isPrimary ? 'checked' : ''}>` +
+          `<span>${esc(b.name)} [${badge}]（${b.count || 0} 题）</span></label>`;
+      }).join('') || '<div class="muted" style="padding:8px;font-size:13px">主修课程暂无入库题目，可勾选上方“包含拓展与自建题库”后混刷。</div>';
+      $('#mixBanks').querySelectorAll('input').forEach(i => { i.onchange = updateMixHint; });
+      updateMixHint();
+    };
+
+    if (includeSecCb) includeSecCb.onchange = renderMixList;
+    renderMixList();
+    const savedOrd = localStorage.getItem('ord-mix');
     $('#mixOrderSeg').querySelectorAll('button').forEach(x => x.classList.toggle('on', x.dataset.v === (savedOrd || 'rand')));
-    updateMixHint();
     $('#mixModal').classList.remove('hidden');
   }
   async function updateMixHint() {
@@ -524,11 +637,12 @@
         }
       }
     });
-    const bank = await DB.saveBank(name, outline.length ? outline : null);
+    const bank = await DB.saveBank(name, outline.length ? outline : null, { tier: 'custom', domain: 'general' });
     const newQs = sorted.map((q, i) => Object.assign({}, q, { id: DB.uid(), bankId: bank.id, order: i }));
     await DB.addQuestions(bank.id, newQs);
     toast('已保存为新题库：' + name + '（' + newQs.length + ' 题）');
     $('#mixModal').classList.add('hidden');
+    expandSecondaryOnce = true;
     safe(renderHome(), '刷新列表失败');
   }
 
@@ -581,7 +695,14 @@
     S.pendingMode = null;
     $('#title').textContent = bank.name;
     const lessonEntry = $('#aiLessonEntry');
-    if (lessonEntry) lessonEntry.classList.toggle('hidden', !window.AIFinanceUI || !AIFinanceUI.isCourse(bank));
+    const course = window.CourseUI ? CourseUI.isCourse(bank) : null;
+    if (lessonEntry) {
+      lessonEntry.classList.toggle('hidden', !course);
+      if (course) {
+        const modN = (course.lessons || []).length;
+        lessonEntry.innerHTML = `📚 先看概念精讲，再按模块刷题 <span>${modN} 个模块 · ${S.questions.length} 题 ›</span>`;
+      }
+    }
     // v27：题库页给出「‹ 首页」——此前返回按钮在题库页被隐藏，回首页只能重开 App；
     // 配合首页的考试倒计时卡，这里必须能一键回去
     setBack('home');
@@ -763,12 +884,12 @@
     const path = (q.chapterPath && q.chapterPath.length) ? q.chapterPath.join(' › ') : (q.chapter || '未分组');
     let body = '';
     if (q.type === 'term') {
-      body = `<div class="qcard-stem"><b>${esc(q.term)}</b></div>`;
+      body = `<div class="qcard-stem"><b>${rti(q.term)}</b></div>`;
     } else {
-      body = `<div class="qcard-stem">${esc(q.stem)}</div>`;
+      body = `<div class="qcard-stem">${rt(q.stem)}</div>`;
       body += q.type === 'judge'
         ? `<div class="qcard-opts"><span>对</span><span>错</span></div>`
-        : `<div class="qcard-opts">${(q.options || []).map(o => `<span>${o.key}. ${esc(o.text)}</span>`).join('')}</div>`;
+        : `<div class="qcard-opts">${(q.options || []).map(o => `<span>${o.key}. ${rti(o.text)}</span>`).join('')}</div>`;
     }
     return `<div class="qcard"${stagger}>` +
       `<div class="qcard-top"><span class="qtag">${TYPE_LABEL[q.type] || q.type}</span><span class="qcard-path">${esc(path)}</span>` +
@@ -776,8 +897,8 @@
       body +
       `<button class="qcard-reveal">显示答案</button>` +
       `<div class="qcard-answer hidden">` +
-      `<div class="qcard-ans">答案：${esc(answerText(q))}</div>` +
-      (q.explanation ? `<div class="qcard-exp">解析：${esc(q.explanation)}</div>` : '') +
+      `<div class="qcard-ans">答案：${rt(answerText(q))}</div>` +
+      (q.explanation ? `<div class="qcard-exp">解析：${rt(q.explanation)}</div>` : '') +
       `</div></div>`;
   }
 
@@ -1361,24 +1482,24 @@
       ? `<div class="card-chapter">📖 ${esc(q.chapterPath.join(' › '))}</div>` : '';
     // v28：答案面把题目再显示一遍——翻面后不用来回翻就能对着问题背答案
     const stemMini = (q.type === 'term')
-      ? `<div class="card-stem-mini">${esc(q.term)}</div>`
-      : `<div class="card-stem-mini">${esc(q.stem)}</div>`;
+      ? `<div class="card-stem-mini">${rti(q.term)}</div>`
+      : `<div class="card-stem-mini">${rt(q.stem)}</div>`;
     let front = '', back = '';
     if (q.type === 'term') {
-      front = `<div class="tag">名词解释</div><div class="stem">${esc(q.term)}</div>`;
-      back = `<div class="def">${esc(q.definition) || '<span class="muted">（无定义）</span>'}</div>`;
+      front = `<div class="tag">名词解释</div><div class="stem">${rti(q.term)}</div>`;
+      back = `<div class="def">${rt(q.definition) || '<span class="muted">（无定义）</span>'}</div>`;
     } else if (q.type === 'judge') {
-      front = `<div class="tag">判断题</div><div class="stem">${esc(q.stem)}</div>`;
+      front = `<div class="tag">判断题</div><div class="stem">${rt(q.stem)}</div>`;
       back = ansBanner(q, null) + `<div class="def" style="font-size:15px">答案：${q.answer ? '✓ 对' : '✗ 错'}</div>`;
     } else {
-      front = `<div class="tag">${TYPE_LABEL[q.type]}</div><div class="stem">${esc(q.stem)}</div>` +
-        (q.options || []).map(o => `<div class="opt">${esc(o.key)}. ${esc(o.text)}</div>`).join('');
+      front = `<div class="tag">${TYPE_LABEL[q.type]}</div><div class="stem">${rt(q.stem)}</div>` +
+        (q.options || []).map(o => `<div class="opt">${esc(o.key)}. <span class="opt-t">${rti(o.text)}</span></div>`).join('');
       // 走 scoring：answer 是字符串 / undefined 时 .map 会直接崩掉整个背题页
       back = (q.type === 'single' || q.type === 'multiple' || q.type === 'judge' || q.type === 'fill')
-        ? ansBanner(q, null) + `<div class="def" style="font-size:15px">${esc(Scoring.answerText(q))}</div>`
-        : `<div class="def">答案：${esc(Scoring.answerText(q))}</div>`;
+        ? ansBanner(q, null) + `<div class="def" style="font-size:15px">${rt(Scoring.answerText(q))}</div>`
+        : `<div class="def">答案：${rt(Scoring.answerText(q))}</div>`;
     }
-    if (q.explanation) back += `<div class="exp">解析：${esc(q.explanation)}</div>`;
+    if (q.explanation) back += `<div class="exp">解析：${rt(q.explanation)}</div>`;
     // v14：真 3D 翻转结构 —— 正反面同时渲染、grid 叠放，翻面只是加 .flipped 转 180°
     // （旧版是 innerHTML 硬塞 front+back，没有任何转场，被用户吐槽"假翻转"）
     view.innerHTML =
@@ -1572,39 +1693,19 @@
     visualViewport.addEventListener('scroll', syncPracticeViewport);
   }
 
-  // ---------- v51：举一反三 · 本地同考点关联题 ----------
-  // 只认条约名／具体制度名这类专有词，不用「国家」「权利」这种泛词，否则什么题都能串起来。
-  const TOPIC_TERMS = ['东京公约', '海牙公约', '蒙特利尔公约', '芝加哥公约', '维也纳外交关系公约',
-    '维也纳领事关系公约', '维也纳条约法公约', '联合国宪章', '联合国海洋法公约', '国际法院规约',
-    '日内瓦公约', '罗马规约', '世界人权宣言', '南极条约', '外空条约', '巴黎协定',
-    '国家承认', '国家继承', '政府承认', '国家责任', '国家豁免', '主权豁免', '外交特权与豁免',
-    '领事特权与豁免', '外交庇护', '领土庇护', '引渡', '庇护', '国籍', '最惠国待遇', '国民待遇',
-    '普遍优惠待遇', '互惠待遇', '先占', '时效取得', '添附', '割让', '征服', '边界', '界河',
-    '多国河流', '国际河流', '国际运河', '内水', '领海', '毗连区', '专属经济区', '大陆架', '公海',
-    '群岛水域', '国际航行海峡', '紧追权', '登临权', '无害通过', '领空', '航空器', '机长',
-    '劫持航空器', '海盗行为', '海盗', '条约保留', '条约解释', '强行法', '情势变更', '条约缔结',
-    '条约生效', '外交代表', '使馆', '领事馆', '外交信使', '外交邮袋', '不受欢迎的人', '联合国大会',
-    '安全理事会', '安理会', '联大', '否决权', '国际法院', '咨询意见', '战争法', '中立', '战俘', '武装冲突',
-    '人道主义干涉', '自卫权', '武力使用', '国际人权法', '国际刑法', '国际环境法', '国际投资法',
-    // v51 补充：题库里成片出现、但上面没覆盖的成组考点
-    '巴黎航空公约', '属人管辖权', '属地管辖权', '保护性管辖权', '普遍性管辖权',
-    '领土主权', '领空主权', '独立权', '平等权', '不干涉内政', '民族自决',
-    '一般法律原则', '国际法基本原则', '和平共处五项原则', '禁止使用武力', '约定必须遵守',
-    '国家基本权利', '国际不当行为', '反措施', '国际习惯', '国际法渊源',
-    '斡旋', '调停', '国际仲裁', '司法解决', '和平解决争端',
-    '战争罪', '反人道罪', '侵略罪', '永久中立', '中立国',
-    '难民', '不推回原则', '出生地主义', '血统主义', '防空识别区', '月球协定'];
-
+  // ---------- v51 / v59：举一反三 · 按当前学科关键词动态关联同考点题 ----------
   const topicTermsCache = new Map();
   function topicTermsOf(q) {
     if (!q || !q.id) return [];
-    const cached = topicTermsCache.get(q.id);
+    const dom = curBankDomain(q);
+    const cacheKey = dom + '|' + q.id;
+    const cached = topicTermsCache.get(cacheKey);
     if (cached) return cached;
+    const keywords = (window.DomainConfig && typeof DomainConfig.getKeywords === 'function')
+      ? DomainConfig.getKeywords(dom) : [];
     let blob = String(q.stem || '') + ' ' + String(q.term || '') + ' ' + String(q.explanation || '') + ' ' + String(q.chapter || '');
     try {
       if (q.type === 'single' || q.type === 'multiple') {
-        // 选择题只认正确选项的文本：干扰项里塞的「国际法院」不是本题考点，
-        // 全读进来会让「考安理会的题」被关联到「国际法院」去。
         const keys = Scoring.answerKeys(q);
         if (Array.isArray(q.options)) {
           for (const o of q.options) {
@@ -1615,8 +1716,9 @@
         blob += ' ' + Scoring.answerText(q);
       }
     } catch (_) { /* 答案异常时退回只用题干与解析匹配 */ }
-    const list = TOPIC_TERMS.filter(t => blob.indexOf(t) >= 0);
-    topicTermsCache.set(q.id, list);
+    const lowBlob = blob.toLowerCase();
+    const list = keywords.filter(t => lowBlob.indexOf(String(t).toLowerCase()) >= 0);
+    topicTermsCache.set(cacheKey, list);
     return list;
   }
 
@@ -1766,7 +1868,7 @@
   }
 
   // 详细版只在用户主动点「展开完整解析」时才发第二次请求，平时不占额度
-  function bindFullExplain(container, q, userAnswer) {
+  function bindFullExplain(container, q, userAnswer, displayOpts) {
     const btn = container.querySelector('[data-ai-full]');
     const body = container.querySelector('[data-ai-full-body]');
     if (!btn || !body) return;
@@ -1783,7 +1885,10 @@
       body.innerHTML = '<div class="ai-loading">正在展开…</div>';
       const controller = new AbortController();
       try {
-        const text = await AI.explainFull(q, userAnswer, { signal: controller.signal });
+        const proj = (window.Exam && typeof Exam.projectQuestionForDisplay === 'function')
+          ? Exam.projectQuestionForDisplay(q, displayOpts, userAnswer)
+          : { question: q, userAnswer: userAnswer };
+        const text = await AI.explainFull(proj.question, proj.userAnswer, { signal: controller.signal, domain: curBankDomain(q) });
         if (controller.signal.aborted) return;
         body.innerHTML = '<div class="ai-full-text">' + esc(text) + '</div>';
         btn.dataset.loaded = '1';
@@ -1797,7 +1902,7 @@
     };
   }
 
-  function bindAiHelp(q, userAnswer) {
+  function bindAiHelp(q, userAnswer, displayOpts) {
     const box = $('#view-study .ai-help');
     if (!box) return;
     const result = box.querySelector('[data-ai-help-result]');
@@ -1814,10 +1919,13 @@
       result.classList.remove('hidden');
       result.innerHTML = '<div class="ai-loading">正在生成…</div>';
       try {
-        const data = await AI.explain(q, userAnswer, { signal: controller.signal });
+        const proj = (window.Exam && typeof Exam.projectQuestionForDisplay === 'function')
+          ? Exam.projectQuestionForDisplay(q, displayOpts, userAnswer)
+          : { question: q, userAnswer: userAnswer };
+        const data = await AI.explain(proj.question, proj.userAnswer, { signal: controller.signal, domain: curBankDomain(q) });
         if (controller.signal.aborted || curView !== 'study' || !document.contains(box)) return;
         renderAiCard(result, data);
-        bindFullExplain(result, q, userAnswer);
+        bindFullExplain(result, q, userAnswer, displayOpts);
       } catch (e) {
         if (curView === 'study' && document.contains(box)) {
           result.innerHTML = '<div class="ai-error">' + esc(e.code === 'ABORTED' ? '已取消，可稍后重新请求。' : e.message) + '</div>';
@@ -2027,7 +2135,7 @@
       result.classList.remove('hidden');
       result.textContent = '正在判题，结果仅供参考，确认后才记入本次作答…';
       try {
-        const suggestion = await AI.grade(q, answer, { signal: controller.signal });
+        const suggestion = await AI.grade(q, answer, { signal: controller.signal, domain: curBankDomain(q) });
         if (!current() || controller.signal.aborted) return;
         const labels = { correct: '建议：正确', partial: '部分正确，建议按错题复习', incorrect: '建议：错误', uncertain: '无法可靠判定，请自评' };
         result.textContent = labels[suggestion.verdict] + '\n' + suggestion.explanation +
@@ -2080,7 +2188,7 @@
     const order = opts.order || 'rand';
     const pool = order === 'seq' ? unique : shuffle(unique);
     const session = { list: pool, i: 0, wrong: [], correct: 0, wrongIds: [], skipped: [], results: [], title: opts.title || '刷题', startAt: Date.now(), timer: null,
-      source: opts.source || null, order, progressMap: {}, finished: false, bankId: S.bank && S.bank.id, mixed: !!S.mixed };
+      source: opts.source || null, returnTo: opts.returnTo || null, order, progressMap: {}, displayOptsByQid: {}, finished: false, bankId: S.bank && S.bank.id, mixed: !!S.mixed };
     prac = session;
     S.studySource = session.source;
     const bankIds = [...new Set(pool.map(q => q.bankId))];
@@ -2088,8 +2196,13 @@
     if (prac !== session || startToken !== practiceRender) return;
     progress.forEach(p => { session.progressMap[p.qid] = p; });
     S.pool = pool.slice();
-    // v31：跨库混合态没有具体题库，返回走首页（S.back 非.bank 即回首页分支）
-    setBack(session.source && session.source.kind === 'wrong' ? 'wrong' : (S.mixed ? 'mixed' : 'bank'), session.source && session.source.kind === 'wrong' ? '‹ 错题本' : (S.mixed ? '‹ 首页' : '‹ 题库'));
+    // 面包屑定位：从模块精讲进来的直接回对应模块，从错题本进来的回错题本
+    if (session.returnTo) {
+      setBack('returnTo', session.returnTo.kind === 'lesson' ? '‹ 返回模块' : '‹ 精讲目录');
+    } else {
+      setBack(session.source && session.source.kind === 'wrong' ? 'wrong' : (S.mixed ? 'mixed' : 'bank'),
+        session.source && session.source.kind === 'wrong' ? '‹ 错题本' : (S.mixed ? '‹ 首页' : '‹ 题库'));
+    }
     $('#title').textContent = prac.title;
     renderPractice();
   }
@@ -2106,7 +2219,18 @@
     const total = prac.list.length;
     prac.renderedAt = Date.now();   // F2：展示→作答的耗时起点
     saveResume('practice', prac);   // v23：每题存档，退出可续
-    const rec = prac.results && prac.results[prac.i];   // v38 #4：提前声明（回看检查需要）
+    const rec = prac.results && prac.results[prac.i];
+    prac.displayOptsByQid = prac.displayOptsByQid || {};
+    let displayOpts = prac.displayOptsByQid[q.id];
+    if (!displayOpts && (q.type === 'single' || q.type === 'multiple')) {
+      displayOpts = window.Exam
+        ? Exam.buildDisplayOptions(q, isOptShuffleOn())
+        : (q.options || []).map(o => ({ displayKey: o.key, origKey: o.key, text: o.text }));
+      prac.displayOptsByQid[q.id] = displayOpts;
+    }
+    const qProg = prac.progressMap && prac.progressMap[q.id];
+    const revisedHtml = (qProg && qProg.revisedNotice)
+      ? `<div class="revised-notice">🔄 ${esc(qProg.revisedNotice)}</div>` : '';
     let body = '';
     // 已答题统一只读回看，刷新续刷也不重复提交。
     if (rec && rec !== 'skip') {
@@ -2118,47 +2242,50 @@
         ? [].concat(rec.picked == null ? [] : rec.picked).map(x => String(x).trim().toUpperCase()).filter(Boolean)
         : [];
       const judgeWant = q.type === 'judge' ? (Scoring.normKeys(q.answer) === '1' ? '1' : '0') : '';
-      // v52：回看要把整道题还原出来——以前只甩一行答案文本，正确答案还用红色显示，看着像「A 是错的」
       let optsHtml = '';
       if (q.type === 'judge') {
         optsHtml = [['1', '对'], ['0', '错']].map(pair => {
           let cls = 'option locked';
           if (pair[0] === judgeWant) cls += ' correct';
           if (pickedList.indexOf(pair[0]) >= 0 && pair[0] !== judgeWant) cls += ' wrong';
-          return '<div class="' + cls + '"><span class="key">' + (pair[0] === '1' ? '✓' : '✗') + '</span> ' + pair[1] + '</div>';
+          return '<div class="' + cls + '"><span class="key">' + (pair[0] === '1' ? '✓' : '✗') + '</span> <span class="opt-t">' + pair[1] + '</span></div>';
         }).join('');
-      } else if (isChoice && Array.isArray(q.options) && q.options.length) {
-        optsHtml = q.options.map(o => {
-          const k = String(o.key).trim().toUpperCase();
+      } else if (isChoice && Array.isArray(displayOpts) && displayOpts.length) {
+        optsHtml = displayOpts.map(o => {
+          const k = o.origKey;
           let cls = 'option locked';
           if (keys.indexOf(k) >= 0) cls += ' correct';
           if (pickedList.indexOf(k) >= 0 && keys.indexOf(k) < 0) cls += ' wrong';
-          return '<div class="' + cls + '"><span class="key">' + esc(o.key) + '</span> ' + esc(o.text) + '</div>';
+          return '<div class="' + cls + '"><span class="key">' + esc(o.displayKey) + '</span> <span class="opt-t">' + rti(o.text) + '</span></div>';
         }).join('');
       }
-      // 把你选的字母还原成内容，光看「C」没人知道 C 是什么
       let pickedText = '';
       if (isChoice) {
         pickedText = pickedList.length
           ? pickedList.map(k => {
               if (q.type === 'judge') return k === '1' ? '对' : '错';
-              const hit = (q.options || []).find(x => String(x.key).trim().toUpperCase() === k);
-              return hit ? k + '. ' + hit.text : k;
+              const hit = (displayOpts || []).find(x => x.origKey === k) || (q.options || []).find(x => String(x.key).trim().toUpperCase() === k);
+              const showK = hit ? (hit.displayKey || hit.key) : k;
+              return hit ? showK + '. ' + hit.text : k;
             }).join('；')
           : '未作答';
       } else if (rec.picked != null && String(rec.picked).trim()) {
         pickedText = String(rec.picked).trim();
       }
+      const mappedRightKeys = (displayOpts && window.Exam)
+        ? Exam.mapOrigKeysToDisplay(displayOpts, keys).map(o => o.displayKey)
+        : keys;
       const answerLine = isChoice
-        ? (q.type === 'judge' ? (judgeWant === '1' ? '对' : '错') : keys.join('、'))
+        ? (q.type === 'judge' ? (judgeWant === '1' ? '对' : '错') : mappedRightKeys.join('、'))
         : Scoring.answerText(q);
       view.innerHTML =
         `<div class="tag" style="display:inline-block;font-size:12px;padding:3px 10px;border-radius:999px;background:var(--primary);color:#fff;margin-bottom:12px">${esc(label)}</div>
-        <div class="q-stem">${esc(front)}</div>` +
+        ${revisedHtml}
+        <div class="q-stem">${q.type === 'term' ? rti(front) : rt(front)}</div>` +
         optsHtml +
-        `<div class="review-note ${rec.right ? 'ok' : 'bad'}">${rec.right ? '✓ 当时答对' : '✗ 当时答错'}${pickedText ? '<span class="review-picked">你的作答：' + esc(pickedText) + '</span>' : ''}</div>` +
-        (!isChoice ? `<div class="review-answer"><b>参考答案</b>${esc(answerLine)}</div>` : '') +
-        (q.explanation ? `<div class="feedback" style="white-space:pre-wrap">解析：${esc(q.explanation)}</div>` : '') +
+        `<div class="review-note ${rec.right ? 'ok' : 'bad'}">${rec.right ? '✓ 当时答对' : '✗ 当时答错'}${pickedText ? '<span class="review-picked">你的作答：' + rti(pickedText) + '</span>' : ''}</div>` +
+        (!isChoice ? `<div class="review-answer"><b>参考答案</b>${rt(answerLine)}</div>` : '') +
+        (q.explanation ? `<div class="feedback">解析：${rt(q.explanation)}</div>` : '') +
         '<div id="wrongStreakProgress" class="muted"></div>' + relatedHtml(q) + aiHelpHtml(q) +
         `<div class="btn-row" style="margin-top:14px">` +
         `<button class="btn secondary" id="prevQBtn2" ${prac.i === 0 ? 'disabled' : ''}>‹ 上一题</button></div>` +
@@ -2168,40 +2295,39 @@
       if (pb2) pb2.onclick = () => { prac.locked = false; prac.i--; renderPractice(); };
       startTimerChip(prac);
       bindRelated();
-      bindAiHelp(q, rec.picked);
+      bindAiHelp(q, rec.picked, displayOpts);
       updatePracticeSaveStatus();
-    window.scrollTo({ top: 0 });   // v39.2
+      window.scrollTo({ top: 0 });
       return;
     }
 
-    // 自评题：名词解释 / 简答 / 答案过长的填空 —— 看答案后自己判断会/不会
+    // 自评题：名词解释 / 简答 / 答案过长的填空
     if (Scoring.isSelfAssess(q)) {
       const label = q.type === 'fill' ? '填空题（答案较长，自评）' : TYPE_LABEL[q.type];
       const front = (q.type === 'term') ? q.term : q.stem;
       body = `<div class="tag" style="display:inline-block;font-size:12px;padding:3px 10px;border-radius:999px;background:var(--primary);color:#fff;margin-bottom:12px">${esc(label)}</div>
-        <div class="q-stem">${esc(front)}</div>
+        ${revisedHtml}
+        <div class="q-stem">${q.type === 'term' ? rti(front) : rt(front)}</div>
         <button class="btn" id="revealTerm">显示答案</button>
         <div id="termBack" class="hidden" style="margin-top:14px">
-          <div class="feedback ok" style="white-space:pre-wrap">${esc(Scoring.answerText(q))}</div>
+          <div class="feedback ok">${rt(Scoring.answerText(q))}</div>
           <div class="btn-row" style="margin-top:14px">
             <button class="btn rate-know" id="tRight">答对了</button>
             <button class="btn rate-forget" id="tWrong">没答对</button>
           </div>
         </div>`;
     } else if (q.type === 'fill') {
-      body = `<div class="q-stem"><span class="qnum">填空题 ${prac.i + 1}/${total}</span>${esc(q.stem)}</div>
+      body = `${revisedHtml}<div class="q-stem"><span class="qnum">填空题 ${prac.i + 1}/${total}</span>${rt(q.stem)}</div>
         <input type="text" id="fillInput" class="fill-input" placeholder="输入答案，回车或点「确定」提交" autocomplete="off" />
         <button class="btn" id="fillSubmit">确定</button>`;
     } else if (q.type === 'judge') {
-      body = `<div class="q-stem"><span class="qnum">判断题 ${prac.i + 1}/${total}</span>${esc(q.stem)}</div>
-        <div class="option" data-v="1"><span class="key">✓</span> 对</div>
-        <div class="option" data-v="0"><span class="key">✗</span> 错</div>`;
+      body = `${revisedHtml}<div class="q-stem"><span class="qnum">判断题 ${prac.i + 1}/${total}</span>${rt(q.stem)}</div>
+        <div class="option" data-v="1"><span class="key">✓</span> <span class="opt-t">对</span></div>
+        <div class="option" data-v="0"><span class="key">✗</span> <span class="opt-t">错</span></div>`;
     } else {
-      // v39 用户需求：选项乱序=内容在 ABCD 位置间打乱（key 跟着走）；固定=保持原序
-      const wantShuffle = localStorage.getItem('opt-shuffle') === '1';
-      const opts = wantShuffle ? shuffle(q.options || []) : (q.options || []).slice();
-      body = `<div class="q-stem"><span class="qnum">${TYPE_LABEL[q.type]} ${prac.i + 1}/${total}</span>${esc(q.stem)}</div>` +
-        opts.map(o => `<div class="option" data-k="${o.key}"><span class="key">${o.key}</span> ${esc(o.text)}</div>`).join('');
+      const opts = displayOpts || (q.options || []).map(o => ({ displayKey: o.key, origKey: o.key, text: o.text }));
+      body = `${revisedHtml}<div class="q-stem"><span class="qnum">${TYPE_LABEL[q.type]} ${prac.i + 1}/${total}</span>${rt(q.stem)}</div>` +
+        opts.map(o => `<div class="option" data-k="${esc(o.origKey)}" data-dk="${esc(o.displayKey)}"><span class="key">${esc(o.displayKey)}</span> <span class="opt-t">${rti(o.text)}</span></div>`).join('');
     }
     body += aiGradeHtml(q);
     // v14：题干+选项包一层 .slide-in，切题时从右侧滑入，不再是"啪"地整屏替换
@@ -2326,19 +2452,26 @@
     }
 
   }
-  // v36：大号答案横幅（多选一眼看清）——正确键做成徽章块 + 选项原文小字
-  function ansBanner(q, right) {
+  // v36 / v59：大号答案横幅 —— 若传入 displayOpts，自动将原始正确键映射为屏幕当前视觉显示字母
+  function ansBanner(q, right, displayOpts) {
     let keys = [];
-    if (q.type === 'judge') keys = [q.answer ? '对' : '错'];
-    else if (Array.isArray(q.answer)) keys = q.answer.map(String);
-    else if (q.answer != null) keys = String(q.answer).replace(/[\s,，、]/g, '').split('');
+    let txt = '';
+    if (q.type === 'judge') {
+      keys = [q.answer ? '对' : '错'];
+    } else if (displayOpts && window.Exam && (q.type === 'single' || q.type === 'multiple')) {
+      const mapped = Exam.mapOrigKeysToDisplay(displayOpts, Scoring.answerKeys(q));
+      keys = mapped.map(o => o.displayKey);
+      txt = mapped.map(o => o.displayKey + '. ' + o.text).join('　');
+    } else {
+      if (Array.isArray(q.answer)) keys = q.answer.map(String);
+      else if (q.answer != null && q.type !== 'fill') keys = String(q.answer).replace(/[\s,，、]/g, '').split('');
+      else if (q.type === 'fill') keys = [Scoring.answerText(q)];
+      txt = q.type === 'fill' ? '' : Scoring.answerText(q);
+    }
     const badges = keys.map(k => '<span class="ans-key">' + esc(k) + '</span>').join('');
-    const txt = (q.type === 'judge') ? '' : esc(Scoring.answerText(q));
-    // v37.1 修：right=null（背题卡答案面）→ 绿色展示「正确答案」；
-    // 只有 right=false（确实答错了）才用红色 'bad'
+    const plainTxt = txt && txt.length <= 90 ? '<span class="ans-txt">' + rti(txt) + '</span>' : '';
     return '<div class="ans-banner' + (right === false ? ' bad' : '') + '">' +
-      (right ? '<span>✅ 答对</span>' : '<span>正确答案</span>') + badges +
-      (txt && txt.length <= 90 ? '<span class="ans-txt">' + txt + '</span>' : '') + '</div>';
+      (right ? '<span>✅ 答对</span>' : '<span>正确答案</span>') + badges + plainTxt + '</div>';
   }
 
   async function finishPractice(q, right, picked) {
@@ -2358,19 +2491,19 @@
     if (aiInput) aiInput.blur();
     const aiResult = $('#aiGradeResult');
     if (aiResult) aiResult.querySelectorAll('.btn-row').forEach(row => { row.remove(); });
-    if (right) SFX.right(); else SFX.wrong();   // v22：判分音效（选项/填空/自评三条路都汇到这里）
+    if (right) SFX.right(); else SFX.wrong();
     const fb = $('#pracFeedback');
-    // v36：客观题先给大号答案横幅（判断/选择/填空；自评题不需要）
-    const banner = Scoring.isSelfAssess(q) ? '' : ansBanner(q, right);
+    const displayOpts = prac.displayOptsByQid ? prac.displayOptsByQid[q.id] : null;
+    const banner = Scoring.isSelfAssess(q) ? '' : ansBanner(q, right, displayOpts);
     let html = banner + (right
-      ? `<div class="feedback ok">✓ 答对${q.explanation ? `<span class="sub">解析：${esc(q.explanation)}</span>` : ''}</div>`
-      : `<div class="feedback bad">✗ 答错${q.explanation ? `<span class="sub">解析：${esc(q.explanation)}</span>` : ''}</div>`);
+      ? `<div class="feedback ok">✓ 答对${q.explanation ? `<span class="sub">解析：${rt(q.explanation)}</span>` : ''}</div>`
+      : `<div class="feedback bad">✗ 答错${q.explanation ? `<span class="sub">解析：${rt(q.explanation)}</span>` : ''}</div>`);
     if (!Scoring.hasAnswer(q)) {
       html += `<div class="muted" style="margin-top:6px;font-size:13px">⚠️ 这道题没识别到答案，已按「答错」计，建议导出后手工补上</div>`;
     }
     fb.innerHTML = html + relatedHtml(q) + aiHelpHtml(q);
     bindRelated();
-    bindAiHelp(q, picked);
+    bindAiHelp(q, picked, displayOpts);
     if (right) prac.correct++; else prac.wrongIds.push(q.id);
     // v28：记作答记录（回看用）；回看补答跳过的题要把它从跳过清单里捞回来
     const wasSkip = prac.results[prac.i] === 'skip';
@@ -2431,6 +2564,7 @@
         if (!record.progress) {
           let p = await DB.getProgress(q.id) || { qid: q.id, bankId: record.session.bankId, ease: 2.5, interval: 0, reps: 0, due: 0, lapses: 0 };
           record.beforeStreak = p.wrongStreak || 0;
+          if (p.revisedNotice) delete p.revisedNotice;
           p.practice = p.practice || { correct: 0, wrong: 0 };
           if (record.right) {
             p.practice.correct++;
@@ -2517,82 +2651,37 @@
       (session.source && session.source.kind === 'wrong' ? `<button class="btn" id="continueWrong"${remaining.length && !unsaved ? '' : ' disabled'}>继续未掌握（${remaining.length} 题）</button><div style="height:10px"></div>` : '') +
       `<button class="btn secondary" id="memThis"${unsaved ? ' disabled' : ''}>🃏 背这批题</button><div style="height:10px"></div>
        <button class="btn secondary" id="redoPrac"${unsaved ? ' disabled' : ''}>再做一遍（${session.list.length} 题）</button><div style="height:10px"></div>
-       <button class="btn ghost" id="backBank">${session.source && session.source.kind === 'wrong' ? '返回错题本' : '返回题库'}</button>`;
+       <button class="btn ghost" id="backBank">${session.returnTo ? (session.returnTo.kind === 'lesson' ? '返回模块精讲' : '返回精讲目录') : (session.source && session.source.kind === 'wrong' ? '返回错题本' : '返回题库')}</button>`;
     if (unsaved) $('#retryPracticeAll').onclick = async () => {
       $('#retryPracticeAll').disabled = true;
       await Promise.all(session.results.map((r, i) => r && r !== 'skip' && r.saved === false ? persistPracticeAnswer(session, i) : Promise.resolve()));
       if (prac === session && curView === 'study') renderPracticeResult();
     };
     if (skippedN) $('#redoSkipped').onclick = () => {
-      startPractice({ list: session.list.filter(q => session.skipped.includes(q.id)), title: '补做跳过', order: session.order, source: session.source });
+      startPractice({ list: session.list.filter(q => session.skipped.includes(q.id)), title: '补做跳过', order: session.order, source: session.source, returnTo: session.returnTo });
     };
     if (prac.wrongIds.length) $('#reviewWrong').onclick = async () => {
-      startPractice({ list: session.list.filter(q => session.wrongIds.includes(q.id)), title: '再练本轮答错', order: session.order, source: session.source });
+      startPractice({ list: session.list.filter(q => session.wrongIds.includes(q.id)), title: '再练本轮答错', order: session.order, source: session.source, returnTo: session.returnTo });
     };
     if ($('#continueWrong')) $('#continueWrong').onclick = () => startPractice({ list: remaining, title: '继续未掌握', order: session.order, source: session.source });
-    $('#redoPrac').onclick = () => startPractice({ list: session.list.slice(), title: session.title, order: session.order, source: session.source });
+    $('#redoPrac').onclick = () => startPractice({ list: session.list.slice(), title: session.title, order: session.order, source: session.source, returnTo: session.returnTo });
     $('#memThis').onclick = () => startMode('memorize', prac.list.slice(), { title: '背这批题', all: true, source: session.source });
-    $('#backBank').onclick = () => { if (session.source && session.source.kind === 'wrong') openWrongBook(session.source); else if (S.mixed) { S.mixed = false; openHomeView(); } else openBank(S.bank.id); };
+    $('#backBank').onclick = () => {
+      if (session.returnTo && window.CourseUI) safe(CourseUI.resumeReturnTo(session.returnTo), '返回精讲失败');
+      else if (session.source && session.source.kind === 'wrong') openWrongBook(session.source);
+      else if (S.mixed) { S.mixed = false; openHomeView(); }
+      else openBank(S.bank.id);
+    };
   }
 
   // ---------- 考试模式 ----------
   let exam = null;
-  // ---------- v54：模拟考（00247 国际法真实卷面） ----------
-  // 2021 年起全国统一命题结构：41 题 / 100 分 / 150 分钟。
-  // 注意 2020 年 10 月及更早是另一套（单选20+名词解释4+案例2×12），这里按新版做。
-  const EXAM_PAPER = [
-    { key: 'single', label: '单项选择题', n: 30, per: 1 },
-    { key: 'multiple', label: '多项选择题', n: 5, per: 2 },
-    { key: 'short', label: '简答题', n: 4, per: 8 },
-    { key: 'essay', label: '论述题', n: 1, per: 14 },
-    { key: 'case', label: '案例分析题', n: 1, per: 14 }
-  ];
-  const EXAM_MINUTES = 150;
-  const EXAM_CASE_RE = /案例|案情|甲乙|A\s*国|B\s*国|某国|丁国|蔷薇号|翡翠号/;
-  const EXAM_DISCUSS_RE = /论述|试述|试论|谈一谈|谈谈|评析|结合实际/;
-
-  function examSectionOf(q) {
-    if (q.type === 'single') return 'single';
-    if (q.type === 'multiple') return 'multiple';
-    if (q.type === 'term') return 'short';
-    if (q.type === 'essay') {
-      const s = String(q.stem || '');
-      if (EXAM_CASE_RE.test(s)) return 'case';
-      if (EXAM_DISCUSS_RE.test(s)) return 'essay';
-      return 'short';
-    }
-    return null;                       // judge / fill 不进这份卷
-  }
-
-  // 题库里存在题干完全相同的重复条目（如「试论国家的管辖权」有两份），
-  // 不去重的话同一份卷子会抽到同一道题两次，白丢 8 分。
-  function dedupeByStem(list) {
-    const seen = Object.create(null);
-    const out = [];
-    for (const q of list) {
-      const k = String(q.stem || q.term || '').replace(/\s+/g, '');
-      if (!k || seen[k]) continue;
-      seen[k] = 1;
-      out.push(q);
-    }
-    return out;
-  }
-
-  // 按卷面配额抽题；某类不够就少抽，绝不重复凑数
-  function buildExamPaper(pool) {
-    const buckets = { single: [], multiple: [], short: [], essay: [], case: [] };
-    // 先全局去重再分桶：同一道题可能被题库存成单选和多选各一份，桶内去重拦不住
-    dedupeByStem(pool || []).forEach(q => {
-      const sec = examSectionOf(q);
-      if (sec && buckets[sec]) buckets[sec].push(q);
-    });
-    const paper = [];
-    EXAM_PAPER.forEach(sec => {
-      shuffle(buckets[sec.key]).slice(0, sec.n).forEach(q => {
-        paper.push({ q: q, sec: sec.key, per: sec.per, label: sec.label });
-      });
-    });
-    return paper;
+  // ---------- v54 / v59：通用模拟考（三档预设 + 动态计权 + 得分率 ≥ 60% 及格，核心算法在 exam.js） ----------
+  const EXAM_MINUTES = 35;
+  function examSectionOf(q) { return q && q.type ? q.type : 'single'; }
+  function buildExamPaper(pool, opts) {
+    if (window.Exam) return Exam.buildPaper(pool, opts);
+    return { paper: [], list: [], totalCount: 0, maxScore: 0, minutes: 35, typeSummary: [] };
   }
 
   // ---------- v56：考试草稿（切后台 / 被系统回收都不丢） ----------
@@ -2611,12 +2700,19 @@
         qids: exam.list.map(q => q.id),
         secs: exam.paper.map(p => ({ sec: p.sec, per: p.per, label: p.label })),
         answers: {},
+        displayOrders: {},
         i: exam.i,
         min: exam.min,
         leftMs: Math.max(0, exam.endAt - Date.now()),
         msPer: exam.msPer || {},
         savedAt: Date.now()
       };
+      if (exam.displayOptsByQid) {
+        Object.keys(exam.displayOptsByQid).forEach(qid => {
+          const list = exam.displayOptsByQid[qid];
+          if (Array.isArray(list)) draft.displayOrders[qid] = list.map(o => o.origKey);
+        });
+      }
       Object.keys(exam.answers).forEach(k => {
         const a = exam.answers[k];
         if (a) draft.answers[k] = { value: a.value, type: a.type };   // 只存值，题目从题库查回
@@ -2654,7 +2750,11 @@
       d.qids.forEach((qid, idx) => {
         const q = map.get(qid);
         if (!q) return;
-        const meta = (d.secs && d.secs[idx]) || { sec: examSectionOf(q), per: 0, label: '' };
+        const w = window.Exam ? Exam.weightOf(q.type) : 2;
+        const lbl = window.Exam ? Exam.labelOf(q.type) : (TYPE_LABEL[q.type] || '题目');
+        const meta = (d.secs && d.secs[idx]) || { sec: examSectionOf(q), per: w, label: lbl };
+        if (!meta.per) meta.per = w;
+        if (!meta.label) meta.label = lbl;
         list.push(q);
         paper.push({ q: q, sec: meta.sec, per: meta.per, label: meta.label });
       });
@@ -2663,10 +2763,16 @@
       exam = {
         list: list, paper: paper, i: Math.min(d.i || 0, list.length - 1),
         min: d.min || EXAM_MINUTES,
-        answers: {}, endAt: Date.now() + leftMs,
+        answers: {}, displayOptsByQid: {}, endAt: Date.now() + leftMs,
         startAt: Date.now() - ((d.min || EXAM_MINUTES) * 60000 - leftMs),
         timer: null, msPer: d.msPer || {}, enterTs: 0, warned: false
       };
+      if (d.displayOrders && window.Exam) {
+        list.forEach(q => {
+          const ord = d.displayOrders[q.id];
+          if (ord) exam.displayOptsByQid[q.id] = Exam.restoreDisplayOptions(q, ord);
+        });
+      }
       Object.keys(d.answers || {}).forEach(qid => {
         const v = d.answers[qid];
         const q = map.get(qid);
@@ -2717,7 +2823,6 @@
 
   async function startExamSetup() {
     if (!await ensurePracticeSaved()) return;
-    // v56：有没交卷的草稿就先问，别一声不响地开新卷把旧答案冲掉
     const pending = loadExamDraft();
     if (pending && pending.bankId === (S.bank && S.bank.id)) {
       const total = pending.qids.length;
@@ -2731,34 +2836,64 @@
     setBack('bank', '‹ 题库');
     $('#title').textContent = '模拟考';
     const view = $('#view-study'); showView('study');
-    const paper = buildExamPaper(S.pool);
-    if (!paper.length) { toast('本题库里没有可用于模拟考的题目'); openBank(S.bank.id); return; }
-    const got = {};
-    paper.forEach(x => { got[x.sec] = (got[x.sec] || 0) + 1; });
-    const fullScore = paper.reduce((n, x) => n + x.per, 0);
-    const rows = EXAM_PAPER.map(sec => {
-      const n = got[sec.key] || 0;
-      const lack = n < sec.n;
-      return `<div class="paper-row"><span class="paper-name">${sec.label}</span>` +
-        `<span class="paper-n${lack ? ' lack' : ''}">${n} / ${sec.n} 题</span>` +
-        `<span class="paper-score">${n * sec.per} 分</span></div>`;
-    }).join('');
-    view.innerHTML =
-      `<h3 style="margin-top:0">⏱️ 模拟考 · 00247 国际法</h3>
-      <div class="muted" style="font-size:13px;margin-bottom:12px">按 2021 年起全国统一命题卷面：41 题 / 100 分 / ${EXAM_MINUTES} 分钟。</div>
-      <div class="paper-table">${rows}<div class="paper-row paper-total"><span class="paper-name">合计</span><span class="paper-n">${paper.length} 题</span><span class="paper-score">${fullScore} 分</span></div></div>
-      ${fullScore < 100 ? `<div class="muted" style="font-size:12.5px;margin-top:10px">⚠️ 题库里某几类题不够，卷面按实际题量折算，共 ${fullScore} 分。</div>` : ''}
-      <div class="muted" style="font-size:12.5px;margin-top:10px">客观题（40 分）交卷即判；主观题（60 分）交卷后由 AI 逐题判分。</div>
-      <button class="btn" id="startExam" style="margin-top:16px">开始考试 ›</button>`;
-    $('#startExam').onclick = () => {
-      exam = { list: paper.map(x => x.q), paper: paper, i: 0, min: EXAM_MINUTES,
-        answers: {}, endAt: 0, startAt: Date.now(), timer: null, msPer: {}, enterTs: 0, warned: false };
-      exam.endAt = Date.now() + EXAM_MINUTES * 60000;
-      clearExamDraft();            // 开新卷前先清掉旧草稿，避免下次误恢复
-      saveExamDraft();
-      setBack('bank', '‹ 题库'); $('#title').textContent = '考试中';
-      renderExam();
+    const progs = S.bank ? await DB.listProgress(S.bank.id).catch(() => []) : [];
+    const progressMap = new Map(progs.map(p => [p.qid, p]));
+
+    let curPreset = (S.pool || []).length <= 20 ? 'quick' : 'standard';
+    let prioritizeWeak = true;
+    let curBuilt = null;
+
+    const renderSetup = () => {
+      curBuilt = buildExamPaper(S.pool, { preset: curPreset, prioritizeWeak: prioritizeWeak, progressMap: progressMap });
+      if (!curBuilt.totalCount) { toast('本题库里没有可用于模拟考的题目'); openBank(S.bank.id); return; }
+      const presetsHtml = ['quick', 'standard', 'full'].map(pid => {
+        const p = Exam.getPreset(pid);
+        const cap = Number.isFinite(p.targetCount) ? `${p.targetCount} 题` : '全部题目';
+        const mins = p.minutes ? `${p.minutes} 分` : `ceil(n×1.2) 分`;
+        return `<button type="button" class="exam-preset-btn${curPreset === pid ? ' on' : ''}" data-preset="${pid}">` +
+          `<b>${esc(p.name)}</b><small>${cap} · ${mins}</small></button>`;
+      }).join('');
+      const rows = curBuilt.typeSummary.map(s =>
+        `<div class="paper-row"><span class="paper-name">${esc(s.label)}（${s.per}分/题）</span>` +
+        `<span class="paper-n">${s.count} 题</span><span class="paper-score">${s.subtotal} 分</span></div>`
+      ).join('');
+      view.innerHTML =
+        `<h3 style="margin-top:0">⏱️ 模拟考 · ${esc(S.bank ? S.bank.name : '当前范围')}</h3>` +
+        `<div class="muted" style="font-size:13px">${esc(curBuilt.preset.desc)} · 及格线：得分率 ≥ 60%</div>` +
+        `<div class="exam-preset-row">${presetsHtml}</div>` +
+        `<label class="import-opt" style="margin:6px 0 10px"><input type="checkbox" id="examWeakToggle"${prioritizeWeak ? ' checked' : ''} />` +
+        `<span>优先抽取错题与未做题（其余分层随机补足）</span></label>` +
+        `<div class="paper-table">${rows}<div class="paper-row paper-total"><span class="paper-name">合计（${curBuilt.minutes} 分钟）</span><span class="paper-n">${curBuilt.totalCount} 题</span><span class="paper-score">${curBuilt.maxScore} 分</span></div></div>` +
+        `<button class="btn" id="startExam" style="margin-top:16px">开始考试 ›</button>`;
+
+      view.querySelectorAll('[data-preset]').forEach(btn => {
+        btn.onclick = () => { curPreset = btn.dataset.preset; renderSetup(); };
+      });
+      const wk = $('#examWeakToggle');
+      if (wk) wk.onchange = () => { prioritizeWeak = wk.checked; renderSetup(); };
+      $('#startExam').onclick = () => {
+        const mins = curBuilt.minutes || 35;
+        exam = {
+          list: curBuilt.list,
+          paper: curBuilt.paper,
+          i: 0,
+          min: mins,
+          answers: {},
+          displayOptsByQid: {},
+          endAt: Date.now() + mins * 60000,
+          startAt: Date.now(),
+          timer: null,
+          msPer: {},
+          enterTs: 0,
+          warned: false
+        };
+        clearExamDraft();
+        saveExamDraft();
+        setBack('bank', '‹ 题库'); $('#title').textContent = '考试中';
+        renderExam();
+      };
     };
+    renderSetup();
   }
   // F2：把「当前题停留时长」累加进 msPer；反复切回同一题会累加，符合每题真实耗时口径
   function accExamMs() {
@@ -2800,26 +2935,38 @@
       }
     }, 1000);
     let body = '';
+    const savedAns = exam.answers[q.id];
+    const perPts = (exam.paper && exam.paper[exam.i] && exam.paper[exam.i].per) || (window.Exam ? Exam.weightOf(q.type) : 2);
     if (q.type === 'essay' || q.type === 'term') {
-      const sec = examSectionOf(q);
-      const info = EXAM_PAPER.find(s => s.key === sec) || { label: TYPE_LABEL[q.type] || '主观题', per: 0 };
-      const saved = exam.answers[q.id] ? exam.answers[q.id].value : '';
-      body = `<div class="q-stem"><span class="qnum">${timerHtml}${esc(info.label)} ${exam.i + 1}/${total}　${info.per} 分</span>${esc(q.stem)}</div>
+      const lbl = TYPE_LABEL[q.type] || '主观题';
+      const saved = savedAns ? savedAns.value : '';
+      body = `<div class="q-stem"><span class="qnum">${timerHtml}${esc(lbl)} ${exam.i + 1}/${total}　${perPts} 分</span>${rt(q.type === 'term' ? (q.term || q.stem) : q.stem)}</div>
         <textarea class="exam-essay" id="essayInput" rows="9" placeholder="在这里作答，分点写清楚。交卷后由 AI 判分。">${esc(saved)}</textarea>` + voiceHtml();
     } else if (q.type === 'judge') {
-      body = `<div class="q-stem"><span class="qnum">${timerHtml}判断题 ${exam.i + 1}/${total}</span>${esc(q.stem)}</div>
-        <div class="option" data-v="1"><span class="key">✓</span> 对</div>
-        <div class="option" data-v="0"><span class="key">✗</span> 错</div>`;
+      const sv = savedAns && savedAns.value != null ? String(savedAns.value) : '';
+      body = `<div class="q-stem"><span class="qnum">${timerHtml}判断题 ${exam.i + 1}/${total}　${perPts} 分</span>${rt(q.stem)}</div>
+        <div class="option${sv === '1' ? ' chosen' : ''}" data-v="1"><span class="key">✓</span> <span class="opt-t">对</span></div>
+        <div class="option${sv === '0' ? ' chosen' : ''}" data-v="0"><span class="key">✗</span> <span class="opt-t">错</span></div>`;
     } else if (q.type === 'fill') {
-      const saved = exam.answers[q.id] ? exam.answers[q.id].value : '';
-      body = `<div class="q-stem"><span class="qnum">${timerHtml}填空题 ${exam.i + 1}/${total}</span>${esc(q.stem)}</div>
+      const saved = savedAns ? savedAns.value : '';
+      body = `<div class="q-stem"><span class="qnum">${timerHtml}填空题 ${exam.i + 1}/${total}　${perPts} 分</span>${rt(q.stem)}</div>
         <input type="text" id="fillInput" class="fill-input" value="${esc(saved)}" placeholder="输入答案（回车跳下一题）" autocomplete="off" />`;
     } else {
-      // v39 用户需求：选项乱序=内容在 ABCD 位置间打乱（key 跟着走）；固定=保持原序
-      const wantShuffle = localStorage.getItem('opt-shuffle') === '1';
-      const opts = wantShuffle ? shuffle(q.options || []) : (q.options || []).slice();
-      body = `<div class="q-stem"><span class="qnum">${timerHtml}${TYPE_LABEL[q.type]} ${exam.i + 1}/${total}</span>${esc(q.stem)}</div>` +
-        opts.map(o => `<div class="option" data-k="${o.key}"><span class="key">${o.key}</span> ${esc(o.text)}</div>`).join('');
+      exam.displayOptsByQid = exam.displayOptsByQid || {};
+      let displayOpts = exam.displayOptsByQid[q.id];
+      if (!displayOpts) {
+        displayOpts = window.Exam
+          ? Exam.buildDisplayOptions(q, isOptShuffleOn())
+          : (q.options || []).map(o => ({ displayKey: o.key, origKey: o.key, text: o.text }));
+        exam.displayOptsByQid[q.id] = displayOpts;
+      }
+      const pickedSet = new Set(
+        savedAns && savedAns.value != null
+          ? [].concat(savedAns.value).map(x => String(x).toUpperCase())
+          : []
+      );
+      body = `<div class="q-stem"><span class="qnum">${timerHtml}${TYPE_LABEL[q.type]} ${exam.i + 1}/${total}　${perPts} 分</span>${rt(q.stem)}</div>` +
+        displayOpts.map(o => `<div class="option${pickedSet.has(o.origKey) ? ' chosen' : ''}" data-k="${esc(o.origKey)}" data-dk="${esc(o.displayKey)}"><span class="key">${esc(o.displayKey)}</span> <span class="opt-t">${rti(o.text)}</span></div>`).join('');
     }
     view.innerHTML =
       `<div class="progress-top"><span class="pnum">${exam.i + 1}/${total}</span><div class="progress-bar"><span style="width:${(exam.i / total) * 100}%"></span></div></div>` +
@@ -2946,12 +3093,18 @@
       subs.forEach(r => { r.note = '未配置 AI Key，这道题没有判分'; });
     }
 
-    // 3) 汇总
-    const subScore = subs.reduce((n, r) => n + r.got, 0);
-    const objList = results.filter(r => r.objective);
-    const objMax = objList.reduce((n, r) => n + (r.meta.per || 0), 0);
-    const subMax = subs.reduce((n, r) => n + (r.meta.per || 0), 0);
-    const totalScore = objScore + subScore;
+    const summary = window.Exam ? Exam.scoreSummary(results) : {
+      totalScore: objScore + subs.reduce((n, r) => n + r.got, 0),
+      maxScore: maxScore,
+      pct: maxScore ? Math.round((objScore + subs.reduce((n, r) => n + r.got, 0)) / maxScore * 100) : 0,
+      pass: maxScore > 0 && ((objScore + subs.reduce((n, r) => n + r.got, 0)) / maxScore) >= 0.6,
+      objScore: objScore,
+      objMax: results.filter(r => r.objective).reduce((n, r) => n + (r.meta.per || 0), 0),
+      subScore: subs.reduce((n, r) => n + r.got, 0),
+      subMax: subs.reduce((n, r) => n + (r.meta.per || 0), 0),
+      byType: {}
+    };
+    const totalScore = summary.totalScore;
     const usedMs = Object.keys(exam.msPer || {}).reduce((n, k) => n + (exam.msPer[k] || 0), 0);
     const bySec = {};
     results.forEach(r => {
@@ -2969,23 +3122,27 @@
     const subDetail = subs.length ? subs.map((r, i) => {
       return `<div class="subj-item">
         <div class="subj-head"><span>${esc(r.meta.label || '主观题')} ${i + 1}</span><span class="subj-score">${r.got} / ${r.meta.per || 0} 分</span></div>
-        <div class="subj-stem">${esc(r.q.stem || r.q.term || '')}</div>
+        <div class="subj-stem">${rt(r.q.stem || r.q.term || '')}</div>
         <div class="subj-ans">${esc(r.answer || '（未作答）')}</div>
         ${r.note ? `<div class="subj-note">${esc(r.note)}</div>` : ''}
       </div>`;
     }).join('') : '';
-    const wrongObj = objList.filter(r => !r.ok);
+    const wrongObj = results.filter(r => r.objective && !r.ok);
     const wrongHtml = wrongObj.length
       ? `<h3 style="font-size:15px;margin-top:20px">客观题错题（${wrongObj.length}）</h3>` +
-        wrongObj.map(r => `<div class="wrong-item"><div>${esc(r.q.stem || r.q.term || '')}</div>
-          <div class="a">${ansBanner(r.q, false)}</div>
-          ${r.q.explanation ? `<div class="muted" style="font-size:13px;margin-top:4px">解析：${esc(r.q.explanation)}</div>` : ''}</div>`).join('')
+        wrongObj.map(r => {
+          const disp = exam.displayOptsByQid && exam.displayOptsByQid[r.q.id];
+          return `<div class="wrong-item"><div>${rt(r.q.stem || r.q.term || '')}</div>` +
+            `<div class="a">${ansBanner(r.q, false, disp)}</div>` +
+            `${r.q.explanation ? `<div class="muted" style="font-size:13px;margin-top:4px">解析：${rt(r.q.explanation)}</div>` : ''}</div>`;
+        }).join('')
       : '';
-    const pass = totalScore >= 60;
     view.innerHTML =
-      `<div class="result-score">${totalScore}</div>
-      <div class="result-sub">总分 ${totalScore} / ${maxScore}　<span class="${pass ? 'pass-tag' : 'fail-tag'}">${pass ? '及格' : '未及格'}</span></div>
-      <div class="exam-split"><span>客观 ${objScore} / ${objMax}</span><span>主观 ${subScore} / ${subMax}</span><span>用时 ${fmtElapsed(usedMs)}</span></div>` +
+      `<div class="result-score">${summary.pct}%</div>
+      <div class="result-sub">总分 ${totalScore} / ${summary.maxScore}（及格线 ≥ 60%）　<span class="${summary.pass ? 'pass-tag' : 'fail-tag'}">${summary.pass ? '及格' : '未及格'}</span></div>
+      <div class="exam-split"><span>客观 ${summary.objScore} / ${summary.objMax}</span>` +
+      (subs.length ? `<span>主观 ${summary.subScore} / ${summary.subMax}</span>` : '') +
+      `<span>用时 ${fmtElapsed(usedMs)}</span></div>` +
       renderMockHistory() +
       `<div class="paper-table" style="margin-top:16px">${secRows}</div>` +
       (subs.length && !hasAI ? `<div class="muted" style="font-size:12.5px;margin-top:10px">主观题未判分：需要先在设置里配置 AI Key。</div>` : '') +
@@ -2993,9 +3150,8 @@
       (subDetail ? `<h3 style="font-size:15px;margin-top:20px">主观题判分明细</h3>${subDetail}` : '') +
       `<div style="height:10px"></div><button class="btn secondary" id="backBank2">返回题库</button>`;
     $('#backBank2').onclick = () => openBank(S.bank.id);
-    SFX.done();                            // v22：交卷收尾音
+    SFX.done();
 
-    // 已判定的才写进度；没判分的题不能当成错题污染错题本
     const updates = []; const sessList = [];
     results.forEach(r => {
       if (!r.objective && !r.graded) return;
@@ -3003,12 +3159,11 @@
       sessList.push({ bankId: S.bank.id, qid: r.q.id, mode: 'exam', right: !!r.ok, ms: exam.msPer[r.q.id] || 0 });
     });
     await safe(DB.bulkUpdateProgress(S.bank.id, updates, 'exam', sessList), '保存成绩失败');
-    // v27：整卷模拟 +1（考试计划「冲刺」目标口径，v27 起累计）
     safe((async () => {
       await DB.setMeta('mockCount', ((await DB.getMeta('mockCount')) || 0) + 1);
       try {
         const hist = JSON.parse(localStorage.getItem('mock-history') || '[]');
-        hist.push({ date: Date.now(), score: totalScore, correct: totalScore, total: maxScore });
+        hist.push({ date: Date.now(), score: totalScore, correct: totalScore, total: summary.maxScore });
         if (hist.length > 20) hist.shift();
         localStorage.setItem('mock-history', JSON.stringify(hist));
       } catch (e) {}
@@ -3210,6 +3365,7 @@
       if (created) parts.push(`新建 ${created} 个题库`);
       if (appendName) parts.push(`并入《${appendName}》`);
       toast(`${parts.join('，')}，共 ${total} 题${cleanedHint()}`);
+      expandSecondaryOnce = true;
       safe(renderHome(), '刷新列表失败');
     } else if (dupOnly) {
       toast('这些题已经在题库里了，没有重复添加');
@@ -3233,6 +3389,7 @@
       ta.value = ''; $('#pasteName').value = '';
       // 切回文件视图，让题库列表可见
       $('#importSeg').querySelector('[data-v="file"]').click();
+      expandSecondaryOnce = true;
       safe(renderHome(), '刷新列表失败');
     } else if (r && r.duplicate) {
       toast('这些题已经在题库里了，没有重复添加');
@@ -3412,7 +3569,10 @@
           return record;
         }) : undefined,
         skipped: (kind === 'practice' && holder.skipped) ? holder.skipped : undefined,
-        source: holder.source || null, order: holder.order || null,
+        source: holder.source || null, returnTo: holder.returnTo || null, order: holder.order || null,
+        displayOrders: (kind === 'practice' && holder.displayOptsByQid)
+          ? Object.fromEntries(Object.keys(holder.displayOptsByQid).map(k => [k, holder.displayOptsByQid[k].map(o => o.origKey)]))
+          : undefined,
         atResult: kind === 'practice' && holder.i >= holder.list.length,
         savedAt: Date.now()
       };
@@ -3570,16 +3730,23 @@
       const currentIndex = list.findIndex(q => q.id === oldIds[r.i]);
       const bankIds = [...new Set(list.map(q => q.bankId))];
       const progress = (await Promise.all(bankIds.map(id => DB.listProgress(id)))).flat();
+      const restoredOpts = {};
+      if (r.displayOrders && window.Exam) {
+        list.forEach(q => { if (r.displayOrders[q.id]) restoredOpts[q.id] = Exam.restoreDisplayOptions(q, r.displayOrders[q.id]); });
+      }
       prac = { list: list, i: r.atResult ? list.length : Math.max(0, currentIndex), wrong: [], correct: correct,
                wrongIds: list.filter((q, i) => mappedResults[i] && mappedResults[i] !== 'skip' && !mappedResults[i].right).map(q => q.id),
                skipped: list.filter((q, i) => mappedResults[i] === 'skip' || !mappedResults[i] && (r.skipped || []).includes(q.id)).map(q => q.id),
                results: mappedResults,
-               title: r.title || '刷题', startAt: Date.now(), timer: null, source: r.source || null, order: r.order || 'rand',
-               progressMap: Object.fromEntries(progress.map(p => [p.qid, p])), finished: false, bankId: r.bankId, mixed: !!r.mixed };
+               title: r.title || '刷题', startAt: Date.now(), timer: null, source: r.source || null, returnTo: r.returnTo || null, order: r.order || 'rand',
+               progressMap: Object.fromEntries(progress.map(p => [p.qid, p])), displayOptsByQid: restoredOpts, finished: false, bankId: r.bankId, mixed: !!r.mixed };
       S.studySource = prac.source;
       S.pool = list;
-      // v37.3：跨库恢复走首页返回路径（S.bank 可能为 null）
-      setBack(prac.source && prac.source.kind === 'wrong' ? 'wrong' : (S.mixed ? 'mixed' : 'bank'), prac.source && prac.source.kind === 'wrong' ? '‹ 错题本' : (S.mixed ? '‹ 首页' : '‹ 题库'));
+      if (prac.returnTo) {
+        setBack('returnTo', prac.returnTo.kind === 'lesson' ? '‹ 返回模块' : '‹ 精讲目录');
+      } else {
+        setBack(prac.source && prac.source.kind === 'wrong' ? 'wrong' : (S.mixed ? 'mixed' : 'bank'), prac.source && prac.source.kind === 'wrong' ? '‹ 错题本' : (S.mixed ? '‹ 首页' : '‹ 题库'));
+      }
       $('#title').textContent = prac.title;
       prac.results.forEach((record, i) => { if (record && record !== 'skip' && record.saved === false && record.session) persistPracticeAnswer(prac, i); });
       renderPractice();
@@ -3597,20 +3764,26 @@
   function refreshAfterRestore() {
     S.bank = null; S.questions = []; S.pool = []; S.outline = []; S.mixed = false;
     setBack('home');
-    $('#title').textContent = '学习题库';
+    $('#title').textContent = '计算机与 AI 学习空间';
     showView('home');
     safe(renderHome(), '刷新列表失败');
   }
 
   // ---------- 事件绑定 ----------
   function bind() {
-    $('#recoverBanks').onclick = () => safe(restoreFromRepo(), '恢复失败');
+    $('#recoverBanks').onclick = () => safe(restoreBuiltins(), '恢复失败');
     $('#backBtn').onclick = () => {
-      if (S.back === 'lessons' && window.AIFinanceUI) AIFinanceUI.back();
-      else if (S.back === 'wrong') safe(openWrongBook(S.studySource), '打开错题本失败');
-      else if (S.back === 'bank') openBank(S.bank.id);
-      else {                                   // v27 修复：题库页「‹ 首页」真的切回首页（原来只重渲列表没切视图）
-        $('#title').textContent = '学习题库';
+      if (S.back === 'returnTo' && prac && prac.returnTo && window.CourseUI) {
+        const ret = prac.returnTo;
+        safe(CourseUI.resumeReturnTo(ret).then(ok => { if (!ok) openBank(S.bank.id); }), '返回精讲失败');
+      } else if (S.back === 'lessons' && window.CourseUI) {
+        CourseUI.back();
+      } else if (S.back === 'wrong') {
+        safe(openWrongBook(S.studySource), '打开错题本失败');
+      } else if (S.back === 'bank') {
+        openBank(S.bank.id);
+      } else {
+        $('#title').textContent = '计算机与 AI 学习空间';
         showView('home');
         safe(renderHome(), '刷新列表失败');
       }
@@ -3747,9 +3920,9 @@
       $('#packSeg').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
       SFX.right();                          // 换包即试听
     });
-    // v39：选项乱序开关
+    // v39 / v59：选项乱序开关（默认开启，可切换为原序）
     const syncOptShuffle = () => {
-      const cur = localStorage.getItem('opt-shuffle') || '0';
+      const cur = localStorage.getItem('opt-shuffle') ?? '1';
       $('#optShuffleSeg').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === cur));
     };
     syncOptShuffle();
@@ -3989,18 +4162,25 @@
       }
     })(), '自动备份失败，请使用导出备份保留数据');
     await safe((async () => {
-      if (window.AIFinanceUI) {
-        await AIFinanceUI.install();
-        AIFinanceUI.bind({
+      if (window.CourseUI) {
+        await CourseUI.install();
+        CourseUI.bind({
+          getCurrentBank: () => S.bank,
           backToBank: id => openBank(id),
+          openHome: () => openHomeView(),
+          openImport: () => {
+            openHomeView();
+            const fileBtn = $('#importSeg') && $('#importSeg').querySelector('[data-v="paste"]');
+            if (fileBtn) fileBtn.click();
+          },
           practice: (list, opts) => {
-            if (!S.bank || !AIFinanceUI.isCourse(S.bank)) return;
+            if (!S.bank || !CourseUI.isCourse(S.bank)) return;
             startMode('practice', list, opts || {});
           },
           showLessons: label => { setBack('lessons', label); showView('ai-lessons'); }
         });
       }
-    })(), '加载 AI 财务课程失败');
+    })(), '加载系统课程失败');
     await safe(renderHome(), '加载题库失败');
     // v56：上次没交卷的模拟考——放在最后问，别挡住首页加载
     await safe(offerExamResume(), '检查考试草稿失败');

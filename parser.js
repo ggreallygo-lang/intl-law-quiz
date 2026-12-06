@@ -166,25 +166,40 @@
       : WM_EXTRA;
     const re = wmWordRe(words);
     const out = [];
-    let removedLines = 0, strippedLines = 0;
+    let removedLines = 0, strippedLines = 0, inFence = false;
     for (const raw of src.split(/\r?\n/)) {
+      if (/^\s*(?:```|~~~~)/.test(raw)) {
+        inFence = !inFence;
+        out.push(raw);
+        continue;
+      }
+      if (inFence) {
+        out.push(raw);
+        continue;
+      }
       const r = cleanLine(raw, re);
       if (r === null) { removedLines++; continue; }
       if (r !== raw) strippedLines++;
       out.push(r);
     }
-    // 删行后可能留下连续空行，压成最多 1 个
+    // 删行后可能留下连续空行，压成最多 1 个（代码块内部保持原样）
     const compact = [];
     let blank = 0;
+    inFence = false;
     for (const l of out) {
+      if (/^\s*(?:```|~~~~)/.test(l)) { inFence = !inFence; blank = 0; compact.push(l); continue; }
+      if (inFence) { compact.push(l); continue; }
       if (!trim(l)) { blank++; if (blank > 1) continue; }
       else blank = 0;
       compact.push(l);
     }
-    // v35 兼容强化①：全角数字/字母归一（OCR 常见「１.」「Ａ.」）——清洗后做，
-    // 全角 ASCII 字母数字在正常中文正文里不会出现，转换无歧义
-    const normalized = compact.map(l => l.replace(/[０-９Ａ-Ｚａ-ｚ]/g, ch =>
-      String.fromCharCode(ch.charCodeAt(0) - 0xFEE0)));
+    // v35 兼容强化①：全角数字/字母归一（代码块内部不改）
+    inFence = false;
+    const normalized = compact.map(l => {
+      if (/^\s*(?:```|~~~~)/.test(l)) { inFence = !inFence; return l; }
+      if (inFence) return l;
+      return l.replace(/[０-９Ａ-Ｚａ-ｚ]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0));
+    });
     // v35 兼容强化②：无编号问答对自动切题（话术/访谈原稿常无编号），
     // 护栏见 qaPairsToNumbered 注释
     const qa = qaPairsToNumbered(normalized);
@@ -201,7 +216,10 @@
     const Q = /^\s*(?:旅客|问|提问|Q)\s*[:：]\s*(.*)$/;
     const A = /^\s*(?:回答\s*\d*|答|答案|A)\s*[:：]\s*(.*)$/;
     const qIdx = [];
+    let scanFence = false;
     for (let i = 0; i < lines.length; i++) {
+      if (/^\s*(?:```|~~~~)/.test(lines[i])) { scanFence = !scanFence; continue; }
+      if (scanFence) continue;
       if (Q.test(lines[i])) qIdx.push(i);
     }
     if (qIdx.length < 2) return { text: lines.join('\n'), count: 0 };
@@ -211,7 +229,7 @@
       }
     }
     const out = [];
-    let n = 0, cur = null;
+    let n = 0, cur = null, fence = false;
     const flush = () => {
       if (!cur) return;
       n++;
@@ -223,6 +241,17 @@
       cur = null;
     };
     for (const l of lines) {
+      if (/^\s*(?:```|~~~~)/.test(l)) {
+        fence = !fence;
+        if (cur) (cur.ans.length ? cur.ans : cur.stem).push(l);
+        else out.push(l);
+        continue;
+      }
+      if (fence) {
+        if (cur) (cur.ans.length ? cur.ans : cur.stem).push(l);
+        else out.push(l);
+        continue;
+      }
       if (/^#{1,6}\s/.test(l)) { flush(); out.push(l); continue; }
       const qm = l.match(Q);
       if (qm) {
@@ -643,6 +672,7 @@
     let bufTagType = null;        // v6：本块行内的方括号题型号（【简答题】）
     let sectionType = null;       // v6：当前题型区（一、单项选择题…）
     let skipUntilStem = false;    // v6：题型区标题后的说明文字，丢弃到首个题号为止
+    let inFence = false;          // 围栏代码块状态机：``` 或 ~~~~ 内禁止切题/拆行
     let idSeq = 0;
 
     function makeNode(title, level) {
@@ -684,8 +714,13 @@
 
     function flush() {
       if (buffer.length) {
-        const nonEmpty = buffer.filter(l => trim(l).length);
-        if (nonEmpty.length) {
+        const cleanedLines = [];
+        let f = false;
+        for (const l of buffer) {
+          if (/^\s*(?:```|~~~~)/.test(l)) { f = !f; cleanedLines.push(l); continue; }
+          if (f || trim(l).length) cleanedLines.push(l);
+        }
+        if (cleanedLines.length) {
           const node = ensureChapterNode();
           const cp = pathOf(node);
           blocks.push({
@@ -696,7 +731,7 @@
             typeHint: bufTagType || sectionType || node.hint,
             chapterOnly: bufChapterOnly,
             qno: bufQno,
-            lines: nonEmpty.slice()
+            lines: cleanedLines
           });
         }
       }
@@ -708,6 +743,15 @@
     }
 
     for (const raw of lines) {
+      if (/^\s*(?:```|~~~~)/.test(raw)) {
+        inFence = !inFence;
+        buffer.push(raw);
+        continue;
+      }
+      if (inFence) {
+        buffer.push(raw);
+        continue;
+      }
       // v6：题型区标题（一、单项选择题 / 三、简答题：本大题共 4 小题…）
       // 命中后 flush 并切换 sectionType，其后所有题都继承该题型
       const stRaw = raw.match(RE_SECTION_TYPE);
@@ -846,11 +890,52 @@
     };
   }
 
+  function joinStemLines(lines) {
+    if (!lines.length) return '';
+    if (!lines.some(l => /^\s*(?:```|~~~~)/.test(l))) {
+      return lines.join(' ').replace(/\s+/g, ' ').trim();
+    }
+    const out = [];
+    let inFence = false;
+    for (const l of lines) {
+      if (/^\s*(?:```|~~~~)/.test(l)) {
+        inFence = !inFence;
+        out.push(trim(l));
+        continue;
+      }
+      out.push(inFence ? l : trim(l));
+    }
+    return out.join('\n').trim();
+  }
+
+  function extractOptionsFenceAware(lines) {
+    const opts = [];
+    let inFence = false;
+    for (const line of lines) {
+      if (/^\s*(?:```|~~~~)/.test(line)) { inFence = !inFence; continue; }
+      if (inFence) continue;
+      const r = splitInlineOptions(line);
+      if (r.opts.length >= 2) { r.opts.forEach(o => opts.push(o)); continue; }
+      const m = line.match(RE_OPTION);
+      if (m) opts.push({ key: m[1].toUpperCase(), text: trim(m[2]) });
+    }
+    return opts;
+  }
+
+  function findFirstOptionOutsideFence(lines) {
+    let inFence = false;
+    for (let i = 0; i < lines.length; i++) {
+      if (/^\s*(?:```|~~~~)/.test(lines[i])) { inFence = !inFence; continue; }
+      if (!inFence && RE_OPTION.test(lines[i])) return i;
+    }
+    return -1;
+  }
+
   function parseBlock(block, ctx) {
     if (block.chapterOnly) return null;   // 只是章节名，不是题
     ctx = ctx || {};
     const lines = block.lines;
-    const options = extractOptions(lines);
+    const options = extractOptionsFenceAware(lines);
     const ans = findAnswer(lines);
     const expl = findExplanation(lines);
     // v6：按题号从集中答案区取答案（题目区自身无答案时补位）
@@ -860,8 +945,7 @@
     //    必须排在名词解释分支之前，否则「36. 简述中国的庇护法律制度。」
     //    会被 buildTerm 当成名词解释，定义为答案正文。
     if (block.typeHint === 'essay' && options.length === 0) {
-      const stem = lines.map((l, i) => (i === 0 ? stripNumber(l) : l))
-        .join(' ').replace(/\s+/g, ' ').trim()
+      const stem = joinStemLines(lines.map((l, i) => (i === 0 ? stripNumber(l) : l)))
         .replace(RE_TYPE_TAG, '').trim();
       const answer = (ea && ea.text) ? trim(ea.text) : (ans || '');
       if (stem.length >= 2) {
@@ -888,9 +972,9 @@
       const valid = keys.filter(k => options.some(o => o.key === k));
       if (!valid.length) return null;
       if (valid.length !== keys.length) keys = valid;
-      const firstOpt = lines.findIndex(l => RE_OPTION.test(l));
+      const firstOpt = findFirstOptionOutsideFence(lines);
       const stemLines = lines.slice(0, firstOpt < 0 ? lines.length : firstOpt);
-      const stem = stemLines.map((l, i) => i === 0 ? stripNumber(l) : l).join(' ').replace(/\s+/g, ' ').trim()
+      const stem = joinStemLines(stemLines.map((l, i) => i === 0 ? stripNumber(l) : l))
         .replace(RE_TYPE_TAG, '').trim();
       return {
         type: (keys.length > 1 || block.typeHint === 'multiple') ? 'multiple' : 'single',
@@ -904,7 +988,12 @@
 
     // 1.5) 简答：块内有「答：/答案：」开头的行（编号题 + 答案行）
     //     v8：规范 v1 约定主观答案行用「答案：」，与单字「答：」一视同仁
-    const ansLineIdx = lines.findIndex(l => RE_ANS_LINE.test(l));
+    let ansLineIdx = -1;
+    let scanAnsFence = false;
+    for (let i = 0; i < lines.length; i++) {
+      if (/^\s*(?:```|~~~~)/.test(lines[i])) { scanAnsFence = !scanAnsFence; continue; }
+      if (!scanAnsFence && RE_ANS_LINE.test(lines[i])) { ansLineIdx = i; break; }
+    }
     if (ansLineIdx > 0 && options.length === 0) {
       // 答案截到「解析：」行之前，否则解析行混入会让判断值护栏失效
       let ansEnd = lines.length;
@@ -914,9 +1003,10 @@
       const answer = lines.slice(ansLineIdx, ansEnd)
         .map(l => trim(l.replace(RE_ANS_LINE, '$1')).replace(/^(?:答案|回答|答)\s*[:：]\s*/, ''))
         .filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
-      const stem = lines.slice(0, ansLineIdx).map(trim).filter(Boolean)
-        .map((l, i) => (i === 0 ? stripNumber(l) : l))
-        .join(' ').replace(/\s+/g, ' ').trim();
+      const stem = joinStemLines(
+        lines.slice(0, ansLineIdx).filter((l, idx) => idx === 0 || trim(l) || lines.slice(0, ansLineIdx).some(x => /^\s*(?:```|~~~~)/.test(x)))
+          .map((l, i) => (i === 0 ? stripNumber(l) : l))
+      );
       // 护栏：答案是判断值（「答案：错误」）时留给判断题分支，不抢成简答
       if (stem.length >= 2 && answer.length >= 2 && !isJudgeValue(answer)) {
         return { type: 'essay', chapter: block.chapter, stem: stem, answer: answer, explanation: expl || '' };
@@ -935,7 +1025,7 @@
     if (ans != null && isJudgeValue(ans) && options.length === 0) {
       const ansIdx = lines.findIndex(l => RE_ANSWER.test(l));
       const stemLines = lines.slice(0, ansIdx < 0 ? lines.length : ansIdx);
-      const stem = stemLines.map((l, i) => i === 0 ? stripNumber(l) : l).join(' ').replace(/\s+/g, ' ').trim()
+      const stem = joinStemLines(stemLines.map((l, i) => i === 0 ? stripNumber(l) : l))
         .replace(RE_TYPE_TAG, '').trim();
       // 题干可能带了 对/错 在句末，去掉
       return {
@@ -956,6 +1046,178 @@
     return buildTerm(lines, ans, expl, block.chapter);
   }
 
+  const STRUCT_TYPE_MAP = {
+    '单选': 'single', '单选题': 'single',
+    '多选': 'multiple', '多选题': 'multiple',
+    '判断': 'judge', '判断题': 'judge',
+    '填空': 'fill', '填空题': 'fill',
+    '简答': 'essay', '简答题': 'essay',
+    '名词解释': 'term', '名词': 'term'
+  };
+
+  function hasStructuredCourseFormat(text) {
+    const lines = String(text || '').split(/\r?\n/);
+    let inFence = false, hasId = false, hasField = false;
+    for (const l of lines) {
+      if (/^\s*(?:```|~~~~)/.test(l)) { inFence = !inFence; continue; }
+      if (inFence) continue;
+      if (/^####\s+[A-Za-z0-9_-]+\s*$/.test(trim(l))) hasId = true;
+      if (/^-\s+\*\*(?:题型|题干|答案)\*\*\s*[：:]/.test(trim(l))) hasField = true;
+      if (hasId && hasField) return true;
+    }
+    return false;
+  }
+
+  function parseStructuredCourse(src, cleaned) {
+    const lines = src.split(/\r?\n/);
+    let name = '未命名课程题库', nameSet = false;
+    const outline = [];
+    const questions = [];
+    let idSeq = 0;
+    let curMod = null;
+    let curLesson = null;
+    let inLesson = false;
+    let lessonLines = [];
+    let curQ = null;
+    let qField = null;
+    let inFence = false;
+
+    function ensureMod(title) {
+      if (curMod) return curMod;
+      curMod = { id: 'c' + (++idSeq), title: title || '默认模块', level: 2, children: [], parent: null, hint: null };
+      outline.push(curMod);
+      return curMod;
+    }
+
+    function flushLesson() {
+      if (!inLesson) return;
+      if (curLesson && lessonLines.length) {
+        curLesson.markdown = lessonLines.join('\n').trim();
+      }
+      lessonLines = [];
+      inLesson = false;
+    }
+
+    function flushQ() {
+      if (!curQ) return;
+      const stem = curQ.stemLines.join('\n').trim();
+      const explanation = curQ.explanationLines.join('\n').trim();
+      const mod = ensureMod();
+      const base = {
+        sourceId: curQ.sourceId,
+        type: curQ.type,
+        level: curQ.level || '基础',
+        chapterId: mod.id,
+        chapterPath: [mod.title, curQ.topic || mod.title].filter(Boolean),
+        chapter: mod.title,
+        stem: stem || '(无题干)',
+        explanation: explanation
+      };
+      if (curQ.type === 'judge') {
+        base.options = [];
+        const raw = trim(curQ.rawAnswer).toLowerCase();
+        base.answer = /^(?:对|正确|true|1|√|是|a)$/.test(raw);
+      } else if (curQ.type === 'fill' || curQ.type === 'essay') {
+        base.options = [];
+        base.answer = trim(curQ.rawAnswer);
+      } else if (curQ.type === 'term') {
+        base.term = stem;
+        base.definition = trim(curQ.rawAnswer);
+        delete base.stem;
+      } else {
+        base.options = curQ.options;
+        base.answer = parseAnswerKeys(curQ.rawAnswer);
+      }
+      if ((base.stem || base.term) && (base.type === 'judge' || base.definition || (Array.isArray(base.answer) ? base.answer.length : base.answer))) {
+        questions.push(base);
+      }
+      curQ = null;
+      qField = null;
+    }
+
+    for (const raw of lines) {
+      const t = trim(raw);
+      if (/^\s*(?:```|~~~~)/.test(raw)) {
+        inFence = !inFence;
+      }
+      if (!inFence) {
+        if (/^###\s+每批输出末尾/.test(t) || t.startsWith('【本批自检】')) {
+          flushQ(); flushLesson(); continue;
+        }
+        const h1 = raw.match(/^#\s+(.+)$/);
+        if (h1 && !nameSet) { name = trim(h1[1]); nameSet = true; continue; }
+
+        const h2 = raw.match(/^##\s+(.+)$/);
+        if (h2) {
+          flushQ(); flushLesson();
+          const modTitle = trim(h2[1]).replace(/^模块\s*\d+\s*[：:]\s*/, '').trim() || trim(h2[1]);
+          curMod = { id: 'c' + (++idSeq), title: modTitle, level: 2, children: [], parent: null, hint: null };
+          outline.push(curMod);
+          curLesson = { id: 'mod-' + outline.length, title: modTitle, markdown: '', categories: [modTitle] };
+          continue;
+        }
+        if (/^###\s+精讲正文\s*$/.test(t)) {
+          flushQ();
+          inLesson = true;
+          lessonLines = curMod ? ['## ' + curMod.title] : [];
+          continue;
+        }
+        if (/^###\s+配套练习\s*$/.test(t)) {
+          flushQ(); flushLesson(); continue;
+        }
+        const qh = raw.match(/^####\s+([A-Za-z0-9_-]+)\s*$/);
+        if (qh) {
+          flushQ(); flushLesson();
+          ensureMod();
+          curQ = { sourceId: qh[1], type: 'single', level: '基础', topic: '', stemLines: [], options: [], rawAnswer: '', explanationLines: [] };
+          qField = null;
+          continue;
+        }
+        if (curQ) {
+          const fm = raw.match(/^-\s+\*\*(题型|难度|知识点|题干|选项|答案|解析)\*\*\s*[：:]\s*(.*)$/);
+          if (fm) {
+            const k = fm[1], v = trim(fm[2]);
+            if (k === '题型') { curQ.type = STRUCT_TYPE_MAP[v] || 'single'; qField = null; }
+            else if (k === '难度') { curQ.level = v.replace(/^\[|\]$/g, '').trim() || '基础'; qField = null; }
+            else if (k === '知识点') { curQ.topic = v; qField = null; }
+            else if (k === '题干') { if (v) curQ.stemLines.push(v); qField = 'stem'; }
+            else if (k === '选项') { qField = 'options'; }
+            else if (k === '答案') { curQ.rawAnswer = v; qField = 'answer'; }
+            else if (k === '解析') { if (v) curQ.explanationLines.push(v); qField = 'explanation'; }
+            continue;
+          }
+          if (qField === 'options') {
+            const om = raw.match(/^\s*-\s+([A-Fa-f])[.、．:：)]\s*(.+)$/);
+            if (om) { curQ.options.push({ key: om[1].toUpperCase(), text: trim(om[2]) }); continue; }
+            if (curQ.options.length > 0 && /^\s{2,}/.test(raw) && t) {
+              curQ.options[curQ.options.length - 1].text += '\n' + t;
+              continue;
+            }
+          }
+        }
+      }
+
+      if (inLesson) { lessonLines.push(raw); continue; }
+      if (curQ) {
+        if (qField === 'stem') curQ.stemLines.push(raw.replace(/^  /, ''));
+        else if (qField === 'explanation') curQ.explanationLines.push(raw.replace(/^  /, ''));
+        else if (qField === 'options' && curQ.options.length > 0) {
+          curQ.options[curQ.options.length - 1].text += '\n' + raw.replace(/^    /, '');
+        }
+      }
+    }
+    flushQ();
+    flushLesson();
+
+    return {
+      name: name,
+      outline: outline,
+      questions: questions,
+      cleaned: cleaned,
+      exam: { mark: '', answerTotal: 0, matched: 0, missing: [] }
+    };
+  }
+
   function parseDocument(text, opts) {
     opts = opts || {};
     // 默认先清洗水印；传 { clean:false } 可跳过
@@ -966,6 +1228,10 @@
 
     if (!src || !src.trim()) {
       return { name: '未命名题库', outline: [], questions: [], cleaned: cleaned };
+    }
+
+    if (hasStructuredCourseFormat(src)) {
+      return parseStructuredCourse(src, cleaned);
     }
 
     // v6：真题试卷体 —— 剥离尾部集中答案区，解析成 Map<qno, {keys,text}>，按题号回填

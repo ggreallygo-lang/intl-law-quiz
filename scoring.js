@@ -30,6 +30,28 @@
   // 依据真实样本：答案中位 8 字，94% 在 30 字内，最长 56 字。
   const FILL_INPUT_MAX = 30;
 
+  // 技术术语与填空题标准比对：全角转半角、压缩连续空白、保留 / . - _ 等技术分隔符
+  function normFillExact(v, caseSensitive) {
+    if (v == null) return '';
+    let s = String(v);
+    s = s.replace(/[\uFF01-\uFF5E]/g, function (ch) {
+      return String.fromCharCode(ch.charCodeAt(0) - 0xFEE0);
+    });
+    s = s.replace(/\u3000/g, ' ');
+    s = s.trim().replace(/\s+/g, ' ');
+    if (/[\u4e00-\u9fa5]|\s/.test(s)) {
+      s = s.replace(/[。，；！？.,;!?]+$/g, '').trim();
+    }
+    return caseSensitive ? s : s.toLowerCase();
+  }
+
+  function fillVariants(raw) {
+    return String(raw == null ? '' : raw)
+      .split('|')
+      .map(function (x) { return x.trim(); })
+      .filter(Boolean);
+  }
+
   // 文本比较用：抹掉空白与常见标点、全角转半角、统一小写
   const TEXT_STRIP = /[\s\u3000，。、；：？！"'“”‘’（）()《》〈〉\[\]【】\-—～~_·．.,;:?!]/g;
 
@@ -90,7 +112,9 @@
     if (!q) return true;
     if (q.type === 'term' || q.type === 'essay') return true;
     if (q.type === 'fill') {
-      return String(q.answer == null ? '' : q.answer).trim().length > FILL_INPUT_MAX;
+      const variants = fillVariants(q.answer);
+      if (!variants.length) return false;
+      return Math.min.apply(null, variants.map(function (v) { return v.length; })) > FILL_INPUT_MAX;
     }
     return false;
   }
@@ -104,9 +128,22 @@
     if (!q) return false;
     if (q.type === 'term' || q.type === 'essay') return false;   // 自评题不自动判分
     if (q.type === 'fill') {
-      const right = normText(q.answer);
-      if (!right) return false;
-      return normText(userValue) === right;
+      const variants = fillVariants(q.answer);
+      if (!variants.length) return false;
+      const caseSensitive = !!q.caseSensitive;
+      const uExact = normFillExact(userValue, caseSensitive);
+      const uLoose = normText(userValue);
+      if (!uExact && !uLoose) return false;
+      for (let i = 0; i < variants.length; i++) {
+        const v = variants[i];
+        const vExact = normFillExact(v, caseSensitive);
+        if (vExact && uExact === vExact) return true;
+        if (!caseSensitive && /[\u4e00-\u9fa5]/.test(v) && !/[\/\\]|--|\d+\.\d+/.test(v)) {
+          const vLoose = normText(v);
+          if (vLoose && uLoose === vLoose) return true;
+        }
+      }
+      return false;
     }
     const right = normKeys(q.answer);
     if (!right) return false;
@@ -135,10 +172,14 @@
     if (!q) return '';
     if (q.type === 'term') return q.definition || '（无定义）';
     if (q.type === 'judge') return (q.answer === true || q.answer === 'true' || q.answer === '对' || q.answer === '1' || q.answer === 1) ? '对' : '错';
-    // 填空 / 简答：答案本身就是文本
+    // 填空 / 简答：答案本身就是文本（fill 多同义答案用 " / " 展示）
     if (q.type === 'fill' || q.type === 'essay') {
       const t = String(q.answer == null ? '' : q.answer).trim();
-      return t || '（缺答案）';
+      if (!t) return '（缺答案）';
+      if (q.type === 'fill' && t.indexOf('|') !== -1) {
+        return fillVariants(t).join(' / ') || '（缺答案）';
+      }
+      return t;
     }
     const keys = answerKeys(q);
     if (!keys.length) return '（缺答案）';

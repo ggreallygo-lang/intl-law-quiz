@@ -1,0 +1,16 @@
+{
+  "name": "cs-ai-quiz",
+  "version": "2.0.0",
+  "private": true,
+  "description": "计算机基础与 AI 工程学习 PWA —— 零依赖，纯静态，无构建步骤。本文件仅用于测试与质检脚本。",
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "test:weak": "node --test tests/weak.test.js",
+    "test:parser": "node --test tests/parser.test.js",
+    "check:sw": "node scripts/check-sw.mjs",
+    "check:course": "node scripts/check-course.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
